@@ -23,7 +23,13 @@ namespace AutoClicker.UI
         // ── The switch ───────────────────────────────────────────────────────────────────────────────
 
         private static bool _enabled = true;
-        private static long _enabledReadAt = long.MinValue;
+
+        /// <summary>
+        /// When Windows' switch is read next (TickCount64). It was "when it was last read", starting at long.MinValue —
+        /// and now minus long.MinValue overflows to a NEGATIVE number, so "more than two seconds ago" was never true and the
+        /// switch was never read at all: with Animation effects off in Windows, Tempo animated anyway (found round 59).
+        /// </summary>
+        private static long _enabledReadNext;
 
         /// <summary>
         /// False when Windows' "Animation effects" is off (SPI_GETCLIENTAREAANIMATION), or <see cref="ForceOff"/> is set.
@@ -37,9 +43,9 @@ namespace AutoClicker.UI
                 // A PC that can't keep up with the frames: they rest for a while (see NoteFrameCost).
                 if (Resting) { return false; }
                 long now = Environment.TickCount64;
-                if (now - _enabledReadAt > 2000)
+                if (now >= _enabledReadNext)
                 {
-                    _enabledReadAt = now;
+                    _enabledReadNext = now + 2000;
                     try
                     {
                         bool on = true;
@@ -256,10 +262,20 @@ namespace AutoClicker.UI
             _wake.Set();
         }
 
-        /// <summary>The background half: one tick per composed frame, never more than one waiting.</summary>
+        /// <summary>
+        /// The background half: one tick per composed frame, never more than one waiting.
+        ///
+        /// Round 59 (the user: "improve; tab switch action"): when DWM answered in under 2 ms, this used to sleep toward one
+        /// 60 Hz frame after the last tick — and a sleep is on Windows' 15.6 ms timer. On a 320 Hz screen a quick answer is
+        /// just a frame that came soon, a third of the time: measured (scratchpad/tabswitch59 pace), every 220 ms animation
+        /// ran at 320 frames a second but held three of its frames for 17–40 ms, a visible hitch in each. Now a tick is let
+        /// go at every refresh of the screen; an answer within the same refresh as the last tick (half a refresh period, as
+        /// DWM reports it) waits for the next one — never a sleep.
+        /// </summary>
         private static void Pump()
         {
             long last = _clock.ElapsedTicks;
+            int tooSoon = 0;
             while (true)
             {
                 if (!_wanted)
@@ -268,18 +284,19 @@ namespace AutoClicker.UI
                     last = _clock.ElapsedTicks;
                     continue;
                 }
-                long before = _clock.ElapsedTicks;
                 // The next frame as the screen shows it — but never more than a frame and a bit: a DWM that stalls (a display
                 // asleep, some laptop drivers) used to hold every animation half-way for as long as it did (FramePacer).
                 bool frame = FramePacer.WaitFrame(20);
-                double tookMs = (_clock.ElapsedTicks - before) * 1000.0 / Stopwatch.Frequency;
-                if (frame && tookMs < 2.0)
+                double period = RefreshPeriodMs();
+                double sinceMs = (_clock.ElapsedTicks - last) * 1000.0 / Stopwatch.Frequency;
+                if (frame && sinceMs < period * 0.5)
                 {
-                    // Nothing for DWM to compose yet: about one 60 Hz frame from the last tick.
-                    double sinceMs = (_clock.ElapsedTicks - last) * 1000.0 / Stopwatch.Frequency;
-                    int sleep = (int)Math.Max(1, 16 - sinceMs);
-                    Thread.Sleep(sleep);
+                    // Still the refresh the last tick was for: the next one. Three in a row means DWM is not pacing at all
+                    // (it answers at once): then a millisecond's rest, so the two threads never spin.
+                    if (++tooSoon >= 3) { Thread.Sleep(1); tooSoon = 0; }
+                    continue;
                 }
+                tooSoon = 0;
                 last = _clock.ElapsedTicks;
                 if (Interlocked.CompareExchange(ref _tickQueued, 1, 0) == 0)
                 {
@@ -287,6 +304,31 @@ namespace AutoClicker.UI
                     catch { Interlocked.Exchange(ref _tickQueued, 0); }
                 }
             }
+        }
+
+        private static double _periodMs = 1000.0 / 60;
+        private static long _periodReadNext;   // when to read it again (TickCount64): never a "since", which can overflow
+
+        /// <summary>
+        /// How long one refresh of the screen lasts as DWM composes it (ms) — the fastest screen's on a PC with several.
+        /// Read again at most every two seconds (a refresh rate can change); 60 Hz when DWM does not say.
+        /// </summary>
+        internal static double RefreshPeriodMs()
+        {
+            long now = Environment.TickCount64;
+            if (now < _periodReadNext) { return _periodMs; }
+            _periodReadNext = now + 2000;
+            try
+            {
+                var info = new DWM_TIMING_INFO { cbSize = Marshal.SizeOf(typeof(DWM_TIMING_INFO)) };
+                if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref info) == 0 && info.qpcRefreshPeriod > 0)
+                {
+                    double ms = info.qpcRefreshPeriod * 1000.0 / Stopwatch.Frequency;
+                    if (ms >= 1.0 && ms <= 50.0) { _periodMs = ms; }
+                }
+            }
+            catch { }
+            return _periodMs;
         }
 
         // ── A PC that can't keep up ──────────────────────────────────────────────────────────────────
@@ -328,9 +370,15 @@ namespace AutoClicker.UI
             foreach (Animation a in _animations.ToArray()) { a.Stop(finish: true); }
         }
 
+        /// <summary>The shortest time between two frames of the continuous ones (ms): about 120 a second.</summary>
+        private const double ContinuousGapMs = 7.5;
+        private static double _continuousLastMs = double.MinValue / 2;
+
         /// <summary>The UI half: every running animation at its point in time, then the continuous ones.</summary>
         private static void Tick()
         {
+            // Round 62: a hold in here is the animations' (UiStallWatch names it so).
+            using var doing = UiStallWatch.Doing("animation frames");
             Interlocked.Exchange(ref _tickQueued, 0);
             Frames++;
             long now = _clock.ElapsedTicks;
@@ -340,8 +388,13 @@ namespace AutoClicker.UI
                 TickAnimations(now);
                 NoteFrameCost((Stopwatch.GetTimestamp() - workStart) * 1000.0 / Stopwatch.Frequency);
             }
-            if (_continuous.Count > 0)
+            // What spins for as long as it is shown (a busy ring, the captions' waiting ring) at most about 120 times a second:
+            // since the clock follows the screen (round 59), a 320 Hz screen would repaint a ring 320 times a second for as
+            // long as it turns — for nothing a ring needs. Animations, which are short, still get every refresh.
+            double nowMs = now * 1000.0 / Stopwatch.Frequency;
+            if (_continuous.Count > 0 && nowMs - _continuousLastMs >= ContinuousGapMs)
             {
+                _continuousLastMs = nowMs;
                 foreach (Action c in _continuous.ToArray())
                 {
                     try { c(); }
@@ -415,6 +468,38 @@ namespace AutoClicker.UI
         /// use <see cref="FramePacer.WaitFrame"/>, which waits for it at most a set time.</summary>
         [DllImport("dwmapi.dll")]
         internal static extern int DwmFlush();
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UNSIGNED_RATIO { public uint uiNumerator, uiDenominator; }
+
+        /// <summary>DWM_TIMING_INFO, packed as dwmapi.h declares it (#pragma pack(1)).</summary>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct DWM_TIMING_INFO
+        {
+            public int cbSize;
+            public UNSIGNED_RATIO rateRefresh;
+            public ulong qpcRefreshPeriod;
+            public UNSIGNED_RATIO rateCompose;
+            public ulong qpcVBlank, cRefresh;
+            public uint cDXRefresh;
+            public ulong qpcCompose, cFrame;
+            public uint cDXPresent;
+            public ulong cRefreshFrame, cFrameSubmitted;
+            public uint cDXPresentSubmitted;
+            public ulong cFrameConfirmed;
+            public uint cDXPresentConfirmed;
+            public ulong cRefreshConfirmed;
+            public uint cDXRefreshConfirmed;
+            public ulong cFramesLate;
+            public uint cFramesOutstanding;
+            public ulong cFrameDisplayed, qpcFrameDisplayed, cRefreshFrameDisplayed, cFrameComplete, qpcFrameComplete,
+                         cFramePending, qpcFramePending, cFramesDisplayed, cFramesComplete, cFramesPending, cFramesAvailable,
+                         cFramesDropped, cFramesMissed, cRefreshNextDisplayed, cRefreshNextPresented, cRefreshesDisplayed,
+                         cRefreshesPresented, cRefreshStarted, cPixelsReceived, cPixelsDrawn, cBuffersEmpty;
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DWM_TIMING_INFO info);
     }
 
     /// <summary>

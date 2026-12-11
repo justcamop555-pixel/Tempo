@@ -110,6 +110,22 @@ namespace AutoClicker.UI
         /// </summary>
         protected override void WndProc(ref Message m)
         {
+            // The field's own menu (round 65). A text box with ShortcutsEnabled off ignores WM_CONTEXTMENU altogether, so a
+            // ContextMenuStrip set on it would never open: shown here. Not after a right click that bound a key.
+            if (m.Msg == WM_CONTEXTMENU)
+            {
+                if (_rightPressBound) { _rightPressBound = false; m.Result = IntPtr.Zero; return; }
+                if (ContextMenuStrip != null)
+                {
+                    long lp = m.LParam.ToInt64();
+                    System.Drawing.Point at = lp == -1
+                        ? new System.Drawing.Point(0, Height)
+                        : PointToClient(new System.Drawing.Point(unchecked((short)(lp & 0xFFFF)), unchecked((short)((lp >> 16) & 0xFFFF))));
+                    try { ContextMenuStrip.Show(this, at); } catch (Exception ex) { Utils.Logger.Swallow("HotkeyCaptureControl/menu", ex); }
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
             if (m.Msg == WM_APPCOMMAND && Focused)
             {
                 // The command sits in the high word of lParam, with the DEVICE that sent it in
@@ -340,6 +356,9 @@ namespace AutoClicker.UI
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            // Only for this press: a bound right click whose release never reached the field must not swallow the menu of
+            // the next one.
+            _rightPressBound = false;
 
             // Left click is reserved for focusing the box, so it is never captured
             // as a hotkey unless a modifier is held. The middle and X buttons can
@@ -398,7 +417,28 @@ namespace AutoClicker.UI
                 Key = Keys.None,
                 MouseButton = button
             };
+            // A right click that BOUND (Ctrl+Right…): its release must not open the field's menu on top of the new key.
+            if (button == HotkeyMouseButton.Right) { _rightPressBound = true; }
 
+            UpdateText();
+            HotkeyChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>
+        /// The last right press, or the menu key, was taken as a binding (OnMouseDown, CaptureKey): the WM_CONTEXTMENU its
+        /// release makes is swallowed, once.
+        /// </summary>
+        private bool _rightPressBound;
+
+        private const int WM_CONTEXTMENU = 0x007B;
+
+        /// <summary>
+        /// Sets the key as if the user had pressed it — the field's menu (Clear this key, Use the default) — and says so:
+        /// the change event fires, so the page marks itself unsaved and re-checks for clashes, as for a key press.
+        /// </summary>
+        internal void SetByUser(HotkeyDefinition hotkey)
+        {
+            _hotkey = hotkey ?? new HotkeyDefinition();
             UpdateText();
             HotkeyChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -462,6 +502,9 @@ namespace AutoClicker.UI
         /// </summary>
         private void CaptureKey(Keys keyCode, bool ctrl, bool alt, bool shift, bool win)
         {
+            // The menu key bound here: Windows still makes a WM_CONTEXTMENU of its release (the press was taken above, the
+            // release reaches DefWindowProc) — that one belongs to the binding, not to a request for the field's menu.
+            if (keyCode == Keys.Apps) { _rightPressBound = true; }
             _hotkey = new HotkeyDefinition
             {
                 Control = ctrl,

@@ -102,15 +102,20 @@ namespace AutoClicker.UI
             };
             Controls.Add(_timeout);
 
-            Controls.Add(UiFactory.Label("If it fails:", 268, 88));
+            var failLabel = UiFactory.Label("If it fails:", 268, 88);
+            Controls.Add(failLabel);
             // Tempo's flat combo, drawn in the theme: the stock flat one framed itself in the system's white
             // with a light-grey arrow button in a dark theme. 30 px tall (the stock one was 23), so 3 px higher
             // to stay level with its label.
+            // After its label, however long that is ("En cas d'échec :" ran 6 px under the box at 175% — the round-65
+            // dialog scan), its right edge kept at 528. In 100% units: the window is scaled after it is built.
+            int failRight = 268 + UiFactory.Measure96(failLabel.Text, failLabel.Font, 0, TextFormatFlags.NoPrefix).Width;
+            int comboLeft = Math.Max(356, failRight + 8);
             var onFailure = new FlatComboBox
             {
-                Left = 356,
+                Left = comboLeft,
                 Top = 81,
-                Width = 172,
+                Width = Math.Max(140, 528 - comboLeft),
                 DropDownStyle = ComboBoxStyle.DropDownList,
             };
             onFailure.ApplyTheme(theme);
@@ -129,6 +134,10 @@ namespace AutoClicker.UI
             note.AutoSize = true;
             note.ForeColor = theme.TextMuted;
             Controls.Add(note);
+            // As tall as its words: everything from the interpreter row down moves by however much the note needs past
+            // its room (three German lines at 175% ran 6 px into "Neu suchen" — the round-65 dialog scan). In 100% units.
+            int noteBottom = 124 + UiFactory.Measure96(note.Text, note.Font, 510, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            int noteShift = Math.Max(0, noteBottom + 8 - 172);
 
             _interpreter = UiFactory.Label("", 18, 176);
             // 380, not 430: the Rescan button beside it needs 120px for the longest
@@ -230,6 +239,15 @@ namespace AutoClicker.UI
                 try { _testStop?.Set(); } catch { }
                 try { _resolveDebounce.Stop(); } catch { }
             };
+            // The note's growth (see where it is made): the rows under it, and the window, by as much.
+            if (noteShift > 0)
+            {
+                foreach (Control c in Controls)
+                {
+                    if (c.Top >= 170) { c.Top += noteShift; }
+                }
+                ClientSize = new Size(ClientSize.Width, ClientSize.Height + noteShift);
+            }
             UiFactory.ScaleToScreen(this);
         }
 

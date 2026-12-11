@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using AutoClicker.Utils;
@@ -22,19 +24,37 @@ namespace AutoClicker.UI
     /// filter notes the last click or key press — its target's caption or name only, never what was typed
     /// (a text box is named, not read: it may be the master password). It costs one posted message per
     /// half second and a compare per message.
+    ///
+    /// Round 62 (2026-12-08, the user: "redraw and pre redraw cause lag or freeze on depend computers. users claim it"): the
+    /// SHORT holds as well — the ones felt as lag, a tenth of a second and up, which never reached the 1.5 s stall line. While
+    /// the window is on screen the post goes four times a second; an answer later than <see cref="HitchMs"/> is a hitch, and
+    /// what the window was doing at that moment is noted WHILE it is held: the job Tempo said it was on (<see cref="Doing"/>,
+    /// <see cref="Mark"/> — making pages ahead, opening a page, bringing the window back…), else the message being handled
+    /// (WM_PAINT on the Settings page, a timer…), else what the window itself was in (being sized). Live debug shows them
+    /// ("Responsiveness:"), and the long ones go to the log with their cause — the same answer for someone else's PC.
     /// </summary>
     internal static class UiStallWatch
     {
         private const int CheckEveryMs = 500;
 
+        /// <summary>Round 62: the post's pace while the window is on screen, so a short hold is caught at all.</summary>
+        private const int CheckEveryShownMs = 250;
+
         /// <summary>A pause a person notices. Windows calls a window "Not responding" after 5 s.</summary>
         private const int StallMs = 1500;
+
+        /// <summary>Round 62: an answer this late is a hitch — felt as lag, though far short of a stall.</summary>
+        internal const int HitchMs = 100;
+
+        /// <summary>A hitch this long goes to the log (with its cause); shorter ones only to Live debug.</summary>
+        private const int HitchLogMs = 300;
 
         /// <summary>While a stall lasts: a line at 5 s (Windows' "Not responding"), at 30 s, then every minute, at most this many.</summary>
         private const int StillStalledFirstMs = 5000, StillStalledStepMs = 250, StillStalledMaxLines = 10;
 
         private static Thread _thread;
         private static Control _owner;
+        private static IntPtr _ownerHandle;
         private static volatile string _lastInput = "";
         private static long _lastInputAtMs;
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -42,7 +62,148 @@ namespace AutoClicker.UI
         // ONE event for every ping, set by the posted no-op. Each BeginInvoke result's own
         // AsyncWaitHandle would be a new kernel event every half second, left to the finalizer.
         private static readonly AutoResetEvent Answered = new AutoResetEvent(false);
-        private static readonly Action Ping = () => Answered.Set();
+        private static long _answeredAtMs;
+        private static readonly Action Ping = () =>
+        {
+            Interlocked.Exchange(ref _answeredAtMs, Clock.ElapsedMilliseconds);
+            Answered.Set();
+        };
+
+        // ── Round 62: what the window is doing, for a hold's cause ───────────────────────────────────────────────────────────
+
+        // The job the window's thread said it is on, and since when (Clock ms). Written only on that thread.
+        private static volatile string _activity;
+        private static long _activityAtMs;
+        // The message being handled: the last one Application's loop took (id and window). A message sent by Windows (a resize,
+        // a paint inside the move loop) passes by the filter — those holds are named by <see cref="Context"/>.
+        private static int _curMsg;
+        private static long _curHwnd;
+        private static long _curMsgAtMs;
+
+        /// <summary>What the window is in, read off the watching thread (MainForm: "while the window was being moved or sized").</summary>
+        internal static Func<string> Context;
+
+        /// <summary>
+        /// Says what the window's thread is doing until the returned scope ends — "making pages ahead", "bringing the window
+        /// back". Nests (the inner one is named while it lasts). Costs two field writes. Call it on the window's thread only.
+        /// </summary>
+        internal static ActivityScope Doing(string what)
+        {
+            var scope = new ActivityScope(_activity, Interlocked.Read(ref _activityAtMs));
+            _activity = what;
+            Interlocked.Exchange(ref _activityAtMs, Clock.ElapsedMilliseconds);
+            return scope;
+        }
+
+        /// <summary>The same for a job that spans two events (a page switch: Selecting … SelectedIndexChanged); <see cref="Unmark"/>
+        /// ends it. One left behind is not believed after a few seconds.</summary>
+        internal static void Mark(string what)
+        {
+            _activity = what;
+            Interlocked.Exchange(ref _activityAtMs, Clock.ElapsedMilliseconds);
+        }
+
+        /// <summary>Ends a <see cref="Mark"/>, if it is still the one in force.</summary>
+        internal static void Unmark(string what)
+        {
+            if (ReferenceEquals(_activity, what) || string.Equals(_activity, what, StringComparison.Ordinal)) { _activity = null; }
+        }
+
+        internal readonly struct ActivityScope : IDisposable
+        {
+            private readonly string _prev;
+            private readonly long _prevAt;
+            internal ActivityScope(string prev, long prevAt) { _prev = prev; _prevAt = prevAt; }
+            public void Dispose()
+            {
+                _activity = _prev;
+                Interlocked.Exchange(ref _activityAtMs, _prevAt);
+            }
+        }
+
+        // ── Round 62: what was seen ───────────────────────────────────────────────────────────────────────────────────────
+
+        private sealed class Hitch
+        {
+            public DateTime AtLocal;
+            public long Ms;
+            public string What;
+        }
+
+        private static readonly object Gate = new object();
+        private static readonly Queue<Hitch> Recent = new Queue<Hitch>();     // the last few, newest last
+        private static readonly int[] Latencies = new int[480];               // two minutes of answers on screen (ms)
+        private static int _latencyCount, _latencyNext;
+        private static int _hitches, _hitches250, _hitches500, _stalls;
+        private static Hitch _worst;
+        private static int _hitchLines;
+        private static readonly Dictionary<string, long> WorstLoggedBy = new Dictionary<string, long>(StringComparer.Ordinal);
+
+        /// <summary>Hitches this session (answers later than <see cref="HitchMs"/>), for Live debug's health check.</summary>
+        internal static int HitchCount { get { lock (Gate) { return _hitches; } } }
+
+        /// <summary>The longest hold in the last <paramref name="minutes"/> minutes (ms), and what it was; 0 when none.</summary>
+        internal static long WorstSince(int minutes, out string what)
+        {
+            what = null;
+            lock (Gate)
+            {
+                DateTime since = DateTime.Now.AddMinutes(-minutes);
+                long worst = 0;
+                foreach (Hitch h in Recent)
+                {
+                    if (h.AtLocal >= since && h.Ms > worst) { worst = h.Ms; what = h.What; }
+                }
+                return worst;
+            }
+        }
+
+        /// <summary>
+        /// Live debug's lines: "answers within 2 ms (median of the last 2 min on screen) · hitches over 100 ms: 3 (2 over 250, 1 over
+        /// 500) · worst 340 ms at 19:48:49 — making pages ahead", then the last few, newest first.
+        /// </summary>
+        internal static string Describe(out string recentLines)
+        {
+            recentLines = null;
+            lock (Gate)
+            {
+                var sb = new System.Text.StringBuilder();
+                if (_latencyCount > 0)
+                {
+                    int n = Math.Min(_latencyCount, Latencies.Length);
+                    var copy = new int[n];
+                    Array.Copy(Latencies, copy, n);
+                    Array.Sort(copy);
+                    sb.Append("answers within ").Append(copy[n / 2]).Append(" ms (median), ").Append(copy[Math.Min(n - 1, (int)(n * 0.95))])
+                      .Append(" ms (95%) over the last ").Append(n * CheckEveryShownMs / 60000.0 >= 1 ? ((int)(n * CheckEveryShownMs / 60000.0)) + " min" : (n * CheckEveryShownMs / 1000) + " s")
+                      .Append(" on screen");
+                }
+                else
+                {
+                    sb.Append("not on screen yet");
+                }
+                sb.Append(" · hitches over ").Append(HitchMs).Append(" ms: ").Append(_hitches);
+                if (_hitches > 0) { sb.Append(" (").Append(_hitches250).Append(" over 250, ").Append(_hitches500).Append(" over 500)"); }
+                if (_stalls > 0) { sb.Append(" · stalls over ").Append(StallMs / 1000.0).Append(" s: ").Append(_stalls); }
+                if (_worst != null)
+                {
+                    sb.Append(" · worst ").Append(_worst.Ms).Append(" ms at ").Append(_worst.AtLocal.ToString("HH:mm:ss"))
+                      .Append(" — ").Append(_worst.What);
+                }
+                if (Recent.Count > 0)
+                {
+                    var lines = new System.Text.StringBuilder();
+                    Hitch[] all = Recent.ToArray();
+                    for (int i = all.Length - 1, shown = 0; i >= 0 && shown < 4; i--, shown++)
+                    {
+                        if (lines.Length > 0) { lines.Append("; "); }
+                        lines.Append(all[i].AtLocal.ToString("HH:mm:ss")).Append(' ').Append(all[i].Ms).Append(" ms ").Append(all[i].What);
+                    }
+                    recentLines = lines.ToString();
+                }
+                return sb.ToString();
+            }
+        }
 
         /// <summary>Starts watching <paramref name="owner"/> (the main window). Idempotent.</summary>
         internal static void Start(Control owner)
@@ -51,6 +212,8 @@ namespace AutoClicker.UI
             try
             {
                 _owner = owner;
+                try { if (owner.IsHandleCreated) { _ownerHandle = owner.Handle; } } catch { }
+                owner.HandleCreated += (s, e) => { try { _ownerHandle = owner.Handle; } catch { } };
                 // Start runs on the window's thread (the message filter below is that thread's): the hook callbacks on it
                 // say where it is, so a stall inside one can be named.
                 HookHealth.WatchThread(Environment.CurrentManagedThreadId);
@@ -61,19 +224,48 @@ namespace AutoClicker.UI
             catch (Exception ex) { Logger.Swallow("UiStallWatch.Start", ex); }
         }
 
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+
+        /// <summary>The window is on screen (shown, not minimised) — read off the watching thread without asking the window.</summary>
+        private static bool OwnerOnScreen()
+        {
+            IntPtr h = _ownerHandle;
+            return h != IntPtr.Zero && IsWindowVisible(h) && !IsIconic(h);
+        }
+
         private static void Loop()
         {
             while (true)
             {
-                Thread.Sleep(CheckEveryMs);
+                bool shown = OwnerOnScreen();
+                Thread.Sleep(shown ? CheckEveryShownMs : CheckEveryMs);
                 Control owner = _owner;
                 if (owner == null || owner.IsDisposed) { return; }
                 if (!owner.IsHandleCreated) { continue; }
                 try
                 {
+                    // The last time the window answered: a hold began after it.
+                    long prevAnswer = Interlocked.Read(ref _answeredAtMs);
                     long sent = Clock.ElapsedMilliseconds;
                     owner.BeginInvoke(Ping);
-                    if (Answered.WaitOne(StallMs)) { continue; }
+                    if (Answered.WaitOne(HitchMs))
+                    {
+                        if (shown) { NoteLatency(Interlocked.Read(ref _answeredAtMs) - sent); }
+                        continue;
+                    }
+
+                    // Late: what the window is doing NOW, while it is held (afterwards it is too late to ask) — and since when:
+                    // the post only went out part-way through the hold (a 600 ms one read as 344 ms in a test), but the job or
+                    // the message it is in says when it began.
+                    string doing = WhatNow(sent, prevAnswer, out long began);
+                    if (Answered.WaitOne(StallMs - HitchMs))
+                    {
+                        long answered = Interlocked.Read(ref _answeredAtMs);
+                        if (shown) { NoteLatency(answered - sent); }
+                        NoteHitch(answered - began, doing, stalled: false);
+                        continue;
+                    }
 
                     // Stalled. Note what came just before it, then wait for the window to come back — saying so WHILE
                     // it waits. This used to write nothing until the answer came, so a window that never came back left
@@ -97,14 +289,16 @@ namespace AutoClicker.UI
                                     + (inside != null
                                         ? "; it is inside the " + inside + " hook, so every " + (inside.Contains("mouse") ? "mouse movement" : "key press")
                                           + " on this PC waits on it."
-                                        : "."));
+                                        : (doing != null ? "; it is busy with " + doing + "." : ".")));
                         sayAtMs = sayAtMs < 30000 ? 30000 : sayAtMs + 60000;
                     }
-                    long ms = Clock.ElapsedMilliseconds - sent;
+                    long ms = Clock.ElapsedMilliseconds - began;
                     // Minutes on end with nothing said while it lasted is a PC that slept or a debugger, not something
                     // anyone sat through.
                     if (ms > 10 * 60 * 1000 && said == 0) { continue; }
-                    Logger.Warn("[stall] the window did not respond for " + (ms / 1000.0).ToString("0.0") + " s" + after + ".");
+                    Logger.Warn("[stall] the window did not respond for " + (ms / 1000.0).ToString("0.0") + " s" + after
+                                + (doing != null ? " (busy with " + doing + ")" : "") + ".");
+                    NoteHitch(ms, doing, stalled: true);
                 }
                 catch (ObjectDisposedException) { return; }
                 catch (InvalidOperationException) { /* the window is being made or closed */ }
@@ -116,13 +310,148 @@ namespace AutoClicker.UI
             }
         }
 
-        /// <summary>Remembers the last click or key press and what it landed on. Never filters anything.</summary>
+        /// <summary>
+        /// What the window is doing at this moment, in words: the job it said it is on (said within the last few seconds), else
+        /// what it is in (being sized…), else the message it took last (if taken lately) — or null when none of those holds.
+        /// </summary>
+        private static string WhatNow(long sent, long prevAnswer, out long began)
+        {
+            // When the hold began, at best: when the job or the message it is in began — never before the window last answered,
+            // never after the post went out.
+            began = sent;
+            try
+            {
+                long now = Clock.ElapsedMilliseconds;
+                long floor = Math.Min(sent, Math.Max(prevAnswer, sent - 2 * CheckEveryMs));
+                string act = _activity;
+                long actAt = Interlocked.Read(ref _activityAtMs);
+                // A job said within the last few seconds is believed (a page switch's mark can outlive its switch if an event
+                // never came); one older is a leftover.
+                if (act != null && now - actAt < 5000)
+                {
+                    began = Math.Min(sent, Math.Max(floor, actAt));
+                    return act;
+                }
+                int msg = Volatile.Read(ref _curMsg);
+                long msgAt = Interlocked.Read(ref _curMsgAtMs);
+                bool msgFresh = msg != 0 && msgAt >= sent - 2000;
+                if (msgFresh) { began = Math.Min(sent, Math.Max(floor, msgAt)); }
+                string context = null;
+                try { context = Context?.Invoke(); } catch { }
+                if (context != null) { return context; }
+                if (msgFresh)
+                {
+                    Control c = WindowOf(new IntPtr(Interlocked.Read(ref _curHwnd)), out string where);
+                    // A timer's tick goes to a hidden window of the timer's own, which is no control of Tempo's.
+                    if (msg == 0x0113 && c == null) { return "a timer tick"; }
+                    return MessageName(msg) + " on " + where;
+                }
+                return null;   // NoteHitch says "something Tempo doesn't name"
+            }
+            catch { return null; }
+        }
+
+        private static string MessageName(int msg)
+        {
+            switch (msg)
+            {
+                case 0x000F: return "a paint (WM_PAINT)";
+                case 0x0113: return "a timer tick";
+                case 0x0200: return "a mouse move";
+                case 0x0201: case 0x0202: return "a click";
+                case 0x0204: case 0x0205: return "a right-click";
+                case 0x0203: return "a double-click";
+                case 0x020A: return "a mouse-wheel turn";
+                case 0x0100: case 0x0101: return "a key press";
+                case 0x0102: return "a typed character";
+                case 0x0104: case 0x0105: return "a system key";
+                case 0x0312: return "a hotkey";
+                case 0x0010: return "a close (WM_CLOSE)";
+                default:
+                    // WinForms' own posted message (Invoke/BeginInvoke) is a registered message, above 0xC000.
+                    return msg >= 0xC000 ? "work posted to the window (BeginInvoke)" : "message 0x" + msg.ToString("X4");
+            }
+        }
+
+        /// <summary>A window's control, and its type and name in words (never its text: the watching thread must not ask the window
+        /// anything).</summary>
+        private static Control WindowOf(IntPtr hwnd, out string where)
+        {
+            where = "a window";
+            try
+            {
+                if (hwnd == IntPtr.Zero) { where = "the thread itself"; return null; }
+                Control c = Control.FromHandle(hwnd);
+                if (c == null) { where = "a window that is no control of Tempo's"; return null; }
+                string page = null;
+                for (Control p = c; p != null; p = p.Parent)
+                {
+                    if (p is TabPage tp) { page = tp.Name; break; }
+                }
+                where = c.GetType().Name + (string.IsNullOrEmpty(c.Name) ? "" : " " + c.Name) + (page != null && page != c.Name ? " (page " + page + ")" : "");
+                return c;
+            }
+            catch { return null; }
+        }
+
+        private static void NoteLatency(long ms)
+        {
+            if (ms < 0 || ms > 60000) { return; }
+            lock (Gate)
+            {
+                Latencies[_latencyNext] = (int)ms;
+                _latencyNext = (_latencyNext + 1) % Latencies.Length;
+                _latencyCount++;
+            }
+        }
+
+        private static void NoteHitch(long ms, string what, bool stalled)
+        {
+            // A PC that slept with the post on the way, or a debugger: not something anyone sat through.
+            if (ms < HitchMs || ms > 10 * 60 * 1000) { return; }
+            what = what ?? "something Tempo doesn't name";
+            bool log;
+            lock (Gate)
+            {
+                _hitches++;
+                if (ms >= 250) { _hitches250++; }
+                if (ms >= 500) { _hitches500++; }
+                if (stalled) { _stalls++; }
+                var h = new Hitch { AtLocal = DateTime.Now, Ms = ms, What = what };
+                Recent.Enqueue(h);
+                while (Recent.Count > 40) { Recent.Dequeue(); }
+                if (_worst == null || ms > _worst.Ms) { _worst = h; }
+                // The log gets the long ones: the first of each cause, and any that beats that cause's last logged one by half
+                // again — not every page switch of a slow PC. Thirty a session, then Live debug only. (A stall has its own line.)
+                string key = Key(what);
+                bool beats = !WorstLoggedBy.TryGetValue(key, out long was) || ms >= was * 3 / 2;
+                log = !stalled && ms >= HitchLogMs && beats && _hitchLines < 30;
+                if (log) { WorstLoggedBy[key] = ms; _hitchLines++; }
+            }
+            string line = "[perf] the window was held " + ms + " ms" + (ms >= 1000 ? " (" + (ms / 1000.0).ToString("0.0") + " s)" : "")
+                          + " — " + what + ".";
+            if (log) { Logger.Info(line); }
+            else if (!stalled) { Logger.Debug(line); }
+        }
+
+        /// <summary>A hold's cause without its numbers or names, for "the first of each cause".</summary>
+        private static string Key(string what)
+        {
+            int cut = what.IndexOf(" (", StringComparison.Ordinal);
+            return cut > 0 ? what.Substring(0, cut) : what;
+        }
+
+        /// <summary>Remembers the last click or key press and what it landed on, and which message the window took last. Never filters anything.</summary>
         private sealed class InputNoter : IMessageFilter
         {
             private const int WM_KEYDOWN = 0x0100, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
 
             public bool PreFilterMessage(ref Message m)
             {
+                // Round 62: the message being handled, for a hold's cause (two writes a message).
+                Volatile.Write(ref _curMsg, m.Msg);
+                Interlocked.Exchange(ref _curHwnd, (long)m.HWnd);
+                Interlocked.Exchange(ref _curMsgAtMs, Clock.ElapsedMilliseconds);
                 if (m.Msg != WM_LBUTTONUP && m.Msg != WM_RBUTTONUP && m.Msg != WM_KEYDOWN) { return false; }
                 try
                 {

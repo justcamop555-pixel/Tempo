@@ -248,6 +248,21 @@ namespace AutoClicker.UI
             }
             y += 2;
 
+            // Each box's own effect (round 51: the note below speaks for all four, the boxes said nothing on hover).
+            var tips = new ToolTip();
+            FormClosed += (s, e) => tips.Dispose();
+            void Tip(Control c, string english)
+            {
+                if (c == null) { return; }
+                string text = Localization.T(english);
+                TipStyle.Set(tips, c, text);
+                c.AccessibleDescription = text;
+            }
+            Tip(_keybinds, "Save the hotkeys you use now into this profile, and put them back whenever you switch to it.");
+            Tip(_updateKeybinds, "Replace the hotkeys saved in this profile with the ones you use now, when you press Save.");
+            Tip(_appearance, "Save the theme, overlay and caption look you use now into this profile, and put them back whenever you switch to it.");
+            Tip(_updateAppearance, "Replace the look saved in this profile with the one you use now, when you press Save.");
+
             const int NoteWidth = 434;
             var note = UiFactory.Caption(
                 "Ticking these saves your current values into the profile now, and puts " +

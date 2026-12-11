@@ -39,20 +39,26 @@
 > **Use responsibly.** Auto-clicking may break the terms of service of some games and apps,
 > and some anti-cheat systems detect it. You are responsible for how you use Tempo.
 
-## What's new in 1.0.329
+## What's new in 1.0.330
 
-- **Tempo opens when you start it.** A double-click always opens the window now; only the start at
-  sign-in waits in the tray (unless you choose "Open the window at sign-in").
-- **Opening Tempo while it is still starting** brings its window up instead of "already running".
-- **The arrow keys, Page Up/Down and Home/End scroll the page** after you click a tab, instead of
-  moving an outline around the sidebar. The outline shows only when you move with the Tab key.
-- **Settings search waits for you:** switching to Settings no longer puts the cursor in it. Press
-  Ctrl+F to search.
-- **Statistics sits under Clicker,** with Profiles and Multi-Point (Ctrl+4 Statistics, Ctrl+5 Macros).
-- **Every item in the tray menu has a tooltip** that says what it does.
+- **A Roblox that ends in the middle of a game is never silent:** Tempo says whether it crashed,
+  closed by itself, froze or was closed by Roblox's update, and why when it can tell, and brings
+  saved accounts back. A client stuck on a black or white screen after a teleport is restarted.
+- **The version picker no longer gets your clients closed:** launches start the version Roblox
+  plays, wait while Roblox's installer runs, and put back the clients it closes.
+- **Anti-AFK keeps your PC awake** while a client is in a game, and works with the clicker and
+  macros running.
+- **Live captions start on every PC,** also without Microsoft's Visual C++ runtime, and say why
+  when they can't. Model downloads resume after a stall.
+- **Nothing is missed while you're away:** notifications that come while Windows is locked or a
+  full-screen app is in front are kept, and one card says how many came.
+- **Tooltips show when you hover,** everywhere, and greyed-out controls say what turns them on.
+- **Smoother tab switches,** with every page made ahead while Tempo waits in the tray.
+- **The theme picker shows each theme's colours,** Keybinds dims the keys of turned-off features,
+  and the layout fits at every scale from 100 to 200 % in all six languages.
 
-1.0.328 brought rejoin after a lost connection, Roblox brought back when it freezes, a redesigned
-Macros tab, Nemotron live captions and two-tone themes.
+1.0.329 made Tempo open when you start it, the arrow keys scroll the page and the tray menu
+explain itself.
 
 The full notes are on the [release page](https://github.com/justcamop555-pixel/Tempo/releases/latest),
 and every change is in [CHANGELOG.md](CHANGELOG.md).
@@ -198,6 +204,8 @@ show/hide the window, Live Captions, the second cursor and more.
 - **Only Tempo's keys during a run:** while the clicker runs or a macro plays or records, the
   Windows key, the Win shortcuts, Ctrl+Esc and the Sticky Keys pop-up are held back, so a stray
   press can't open Start over your game. Alt+Tab and Ctrl+Shift+Esc always work. On by default.
+- **Right-click a key** to clear it or put its default back. Keys a feature you turned off has let
+  go of are dimmed, and reach your game instead.
 
 Defaults: **F6** start/stop · **F9** pause/resume · **F7** pick position · **F8** emergency stop.
 In the Tempo window, **Esc** also stops a run (you can turn that off) and **F11** goes full screen.
@@ -252,8 +260,10 @@ your game.
   no window of its own and no confirm screen. An account you already have is refreshed, never added
   twice. Sign in with a **passkey or "quick log in"** and Tempo saves only the username.
 - **Pick which Roblox launches:** **Automatic** (what Roblox's own links open), or any Roblox client
-  already on your PC, in Roblox's, Bloxstrap's, Fishstrap's or Voidstrap's folders. Nothing is
-  downloaded, and only copies signed by Roblox are started.
+  already on your PC, in Roblox's, Bloxstrap's, Fishstrap's or Voidstrap's folders. Roblox's client
+  updates itself as soon as Roblox hands out a newer version, closing every client that is running,
+  so Tempo starts the version Roblox plays and tells you when the one you picked can't be kept.
+  Nothing is downloaded, and only copies signed by Roblox are started.
 - **An encrypted vault.** Sessions and any saved passwords are sealed with **AES-256-GCM** under a
   key stretched from a master password you choose (PBKDF2-SHA256, 1.2 million iterations), and the
   file is sealed again by Windows to your account with **DPAPI**. It can lock itself again the
@@ -269,12 +279,13 @@ your game.
 - **Knows your Roblox client:** the check looks at everything the game loads and recognises
   Bloxstrap, Fishstrap and Voidstrap.
 - **Knows which game each client is in,** from Roblox's own log on your PC, and can tell you when a
-  client joins a game, is disconnected or crashes. A **crash and freeze guard** starts a crashed or
-  frozen client again as the same account in the same game, at most 3 times in 15 minutes.
+  client joins a game, is disconnected or crashes, and why when it can tell. A **crash and freeze
+  guard** starts a crashed, frozen or stuck client again as the same account in the game it was
+  last in, at most 3 times in 15 minutes, also while the vault is locked.
 - **Anti-AFK** (off until you turn it on): every few minutes, each Roblox window in a game gets one
   real key press (F13), so Roblox doesn't disconnect it for idling. It doesn't modify Roblox. It
   waits until you're idle, and it leaves you alone while you use a controller or play something
-  else full screen.
+  else full screen. While a client is in a game it keeps your PC from going to sleep.
 - **An optional Local API** lets your own scripts launch accounts. It is off by default, listens only
   on this PC, needs a token, runs only while the vault is unlocked, and has no request that returns
   a cookie or a password.
@@ -285,11 +296,11 @@ your game.
 > accounts are your responsibility.
 
 ### 🎨 Make it yours
-**38 built-in themes** (or **Match Windows** to follow the system's light/dark setting live), your
-own accent colour, optional picture or animated GIF backdrops with a Dim slider, Tempo's own slim
+**38 built-in themes**, each shown in the picker with its own colours (or **Match Windows** to follow
+the system's light/dark setting live), your own accent colour, optional picture or animated GIF backdrops with a Dim slider, Tempo's own slim
 scroll bars and six languages (English, Spanish, French, German, Italian, Portuguese). A themed tray menu with a tip on every item, start with Windows (and, if you like, open the
 window at sign-in), per-tab scroll memory, any tab in a window of its own (right-click it in the
-sidebar), and windows that fit laptops at 125% and 150% scaling.
+sidebar), and windows that fit at every scale from 100% to 200%, in all six languages.
 Colours stay right with HDR on.
 
 ### 🛡 Dependable

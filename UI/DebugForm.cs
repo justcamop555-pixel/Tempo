@@ -331,8 +331,12 @@ namespace AutoClicker.UI
             Text = Utils.Localization.T("Tempo — Live debug");
             _baseTitle = Text;
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(880, 640);
-            MinimumSize = new Size(700, 420);
+            // In screen pixels at the screen's scale (round 65). This window is not autoscaled (dock and flow layout), and
+            // its 880 × 640 stayed 880 × 640 pixels at 150% — two thirds of its size at 100%, with text half as big again:
+            // the round-65 dialog scan measured it. DeviceDpi before the handle is the system's (Tempo is system-aware).
+            float scale = Math.Max(1f, DeviceDpi / 96f);
+            Size = new Size((int)Math.Round(880 * scale), (int)Math.Round(640 * scale));
+            MinimumSize = new Size((int)Math.Round(700 * scale), (int)Math.Round(420 * scale));
             // 640 tall is more than a 1366x768 laptop at 125% has room for, and this window is only
             // themed by ApplyTheme (on a theme change), not by the chrome call that fits the others.
             ScreenFit.Attach(this);
@@ -743,6 +747,8 @@ namespace AutoClicker.UI
             // slow to cost anything.
             _statsTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _statsTimer.Tick += Safe("statsTick", RefreshStats);
+            // Paused or not: the stats can be held still, the scroll bars' check goes on.
+            _statsTimer.Tick += Safe("coverAudit", AuditCovers);
             _statsTimer.Start();
 
             // Live tail: every logger line lands here from any thread.
@@ -1066,6 +1072,8 @@ namespace AutoClicker.UI
                 _statsStale = true;
                 return;
             }
+            // Round 62: a hold in here is Live debug's own (UiStallWatch names it so).
+            using var doing = UiStallWatch.Doing("Live debug rebuilding its stats");
 
             // Held still while paused, or while text in the stats is selected or being selected.
             // They are rebuilt from scratch twice a second and something in them changes every
@@ -1109,12 +1117,16 @@ namespace AutoClicker.UI
             // The event log below already preserved its position; the stats never did.
             var scroll = Point.Empty;
             bool captured = false;
+            string anchor = null;
+            int anchorY = 0;
             try
             {
                 if (_stats.IsHandleCreated)
                 {
                     SendMessage(_stats.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref scroll);
                     captured = true;
+                    // Scrolled down: the section being read, so the view stays on IT when lines come or go above it.
+                    if (scroll.Y > 0) { anchor = StatsAnchor(out anchorY); }
                 }
             }
             catch { }
@@ -1124,13 +1136,14 @@ namespace AutoClicker.UI
             {
                 var lines = new System.Collections.Generic.List<string>();
                 foreach (string line in text.Split('\n')) { lines.Add(line.TrimEnd('\r')); }
+                _statsLines = lines;
                 UpdateSectionPicker(lines);
                 bool done = false;
                 try
                 {
                     // One assignment, not one append per line — ~2.5 ms instead of ~47 ms,
                     // twice a second (see BuildLinesRtf).
-                    _stats.Rtf = BuildLinesRtf(lines, StatsColorFor, _stats.Font, false);
+                    _stats.Rtf = BuildLinesRtf(lines, StatsColorFor, _stats.Font, false, warningTails: true);
                     done = true;
                 }
                 catch (Exception ex) { Utils.Logger.Swallow("DebugForm stats", ex); }
@@ -1146,20 +1159,117 @@ namespace AutoClicker.UI
                         _stats.AppendText(l + Environment.NewLine);
                     }
                 }
+
+                // Back where the reader was BEFORE painting resumes. Put back after it, the new text was scrolled on the
+                // screen from where the rebuild had left it: Windows moved the old picture by a line or two and the repaint
+                // moved it back — the stats shook twice a second for anyone scrolled down (scratchpad/debugbars: ten of ten
+                // rebuilds moved the text on show). Held, the view simply repaints where it was.
+                try
+                {
+                    if (captured)
+                    {
+                        SendMessage(_stats.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
+                        // A line that came or went above the section being read (a Health warning, a line that shows only
+                        // sometimes) moved that section by a line: the same pixel place showed other text, and what was read
+                        // jumped. The view follows the section instead, to the pixel.
+                        if (anchor != null) { KeepStatsAnchor(anchor, anchorY, scroll); }
+                    }
+                }
+                catch { }
             }
             finally
             {
                 SetRedraw(_stats, true);
             }
+        }
 
-            try
+        /// <summary>The stats' lines as last shown, one per line of the pane (WordWrap is off): for the section anchor.</summary>
+        private System.Collections.Generic.List<string> _statsLines = new System.Collections.Generic.List<string>();
+
+        /// <summary>
+        /// The section heading at or above the first line in the stats' view — as its name and which one of that name it is
+        /// ("Captions#0") — and where its line is now, in pixels from the top of the pane; null when there is none above.
+        /// </summary>
+        private string StatsAnchor(out int y)
+        {
+            y = 0;
+            System.Collections.Generic.List<string> lines = _statsLines;
+            if (lines == null || lines.Count == 0) { return null; }
+            int first = (int)SendMessage(_stats.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+            for (int i = Math.Min(first, lines.Count - 1); i >= 0; i--)
             {
-                if (captured)
-                {
-                    SendMessage(_stats.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
-                }
+                var m = HeadingRx.Match(lines[i]);
+                if (!m.Success) { continue; }
+                int at = _stats.GetFirstCharIndexFromLine(i);
+                if (at < 0) { return null; }
+                y = _stats.GetPositionFromCharIndex(at).Y;
+                return HeadingKey(lines, i, m.Groups[1].Value);
             }
-            catch { }
+            return null;
+        }
+
+        /// <summary>"Name#n": the heading's name and how many headings of that name come before it.</summary>
+        private static string HeadingKey(System.Collections.Generic.List<string> lines, int index, string name)
+        {
+            int n = 0;
+            for (int i = 0; i < index; i++)
+            {
+                var m = HeadingRx.Match(lines[i]);
+                if (m.Success && m.Groups[1].Value == name) { n++; }
+            }
+            return name + "#" + n;
+        }
+
+        /// <summary>Scrolls the stats so the section <paramref name="key"/> is <paramref name="y"/> pixels from the top again.</summary>
+        private void KeepStatsAnchor(string key, int y, Point scroll)
+        {
+            System.Collections.Generic.List<string> lines = _statsLines;
+            var seen = new System.Collections.Generic.Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var m = HeadingRx.Match(lines[i]);
+                if (!m.Success) { continue; }
+                string name = m.Groups[1].Value;
+                seen.TryGetValue(name, out int n);
+                seen[name] = n + 1;
+                if (name + "#" + n != key) { continue; }
+                int at = _stats.GetFirstCharIndexFromLine(i);
+                if (at < 0) { return; }
+                int moved = _stats.GetPositionFromCharIndex(at).Y - y;
+                if (moved != 0)
+                {
+                    var want = new Point(scroll.X, Math.Max(0, scroll.Y + moved));
+                    SendMessage(_stats.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref want);
+                }
+                return;
+            }
+            // The section is gone: the view stays where it was.
+        }
+
+        /// <summary>How many of the audit's findings in Live debug have gone to the log this session (the rest: Live debug only).</summary>
+        private static int s_coverAuditLogged;
+
+        /// <summary>
+        /// The cover audit the main window runs over its own scroll bars twice a second (MainForm.RunCoverAudit), here over this
+        /// window's: Tempo's bar over each pane compared with Windows' bar under it, and one that is not where its bar is — or
+        /// shows with none under it, or is missing over one — put right and logged. Both panes are rebuilt all the time, and
+        /// nothing in this window put a cover right if one was ever left behind (round 56).
+        /// </summary>
+        private void AuditCovers()
+        {
+            if (IsDisposed || !IsHandleCreated || !Visible || WindowState == FormWindowState.Minimized) { return; }
+            var found = new System.Collections.Generic.List<string>();
+            if (ScrollSkins.Audit(this, found) == 0) { return; }
+            foreach (string what in found)
+            {
+                string line = "[layout] a scroll bar in Live debug was not where it belongs: " + what + ".";
+                if (s_coverAuditLogged < 30)
+                {
+                    s_coverAuditLogged++;
+                    Utils.Logger.Info(line + (s_coverAuditLogged == 30 ? " (The next ones this session go to Live debug only.)" : ""));
+                }
+                else { Utils.Logger.Debug(line); }
+            }
         }
 
         /// <summary>True while text in the stats is selected (with the pane focused) or a selection is being dragged.</summary>
@@ -1451,6 +1561,11 @@ namespace AutoClicker.UI
                 // with what was running. It sits with [perf]: the same question, how long things take.
                 ["stall"] = LineKind.System,
                 ["Debug"] = LineKind.System,
+                // [Session] is Windows locked and unlocked (nothing can press a key while it is locked), [Power] the PC
+                // going to sleep and waking — both written at Info and both plain until round 66, the only uncoloured
+                // tags left (a source scan found them with [status]).
+                ["Session"] = LineKind.System,
+                ["Power"] = LineKind.System,
                 // [Log] is the log file itself being switched back on from Settings.
                 ["Log"] = LineKind.System,
                 // [Data] is restore points: the copy taken when a new build first starts, and a
@@ -1479,6 +1594,8 @@ namespace AutoClicker.UI
                 ["Trace"] = LineKind.Trace,
                 ["Move"] = LineKind.Trace,
                 ["layout"] = LineKind.Trace,
+                // [status] is the status bar fitting its width (Debug, at every resize across a step): chatter, like [layout].
+                ["status"] = LineKind.Trace,
             };
 
         /// <summary>
@@ -1600,14 +1717,25 @@ namespace AutoClicker.UI
         /// AppendText(line + NewLine) left it.
         /// </summary>
         private string BuildLinesRtf(System.Collections.Generic.IList<string> lines, Func<string, Color> colourOf,
-                                     Font font, bool highlight)
+                                     Font font, bool highlight, bool warningTails = false)
         {
             var rtf = new RtfBuilder(font, lines.Count * 96);
             foreach (string raw in lines)
             {
                 string line = raw ?? "";
                 Color fore = colourOf(line);
-                if (highlight)
+                // The stats' warnings written part-way along a line — "Macros: 21 in the library … ⚠ turned OFF in Settings",
+                // "Display: … ⚠ HDR lightens Tempo's dark colours…" — were the colour of the line around them: a ⚠ coloured
+                // the line only when it led it, so the warning read like any other detail (round 66, "missing textcolor").
+                // From the mark to the end of the line in the warning's (or the error's) colour.
+                int tail = warningTails ? WarningTailStart(line) : -1;
+                if (tail > 0)
+                {
+                    bool error = line[tail] == '✗';
+                    rtf.Run(line.Substring(0, tail), fore);
+                    rtf.Run(line.Substring(tail), error ? _errorColor : _warnColor);
+                }
+                else if (highlight)
                 {
                     int at = 0;
                     foreach (var span in _parsedFilter.Highlights(line))
@@ -1628,6 +1756,22 @@ namespace AutoClicker.UI
                 rtf.EndLine();
             }
             return rtf.ToRtf();
+        }
+
+        /// <summary>
+        /// Where a warning (⚠) or an error mark (✗) starts part-way along a stats line, after a space — not at its start
+        /// (StatsColorFor colours a line that leads with one whole); -1 when there is none.
+        /// </summary>
+        internal static int WarningTailStart(string line)
+        {
+            if (string.IsNullOrEmpty(line)) { return -1; }
+            int lead = 0;
+            while (lead < line.Length && line[lead] == ' ') { lead++; }
+            for (int i = lead + 1; i < line.Length; i++)
+            {
+                if ((line[i] == '⚠' || line[i] == '✗') && line[i - 1] == ' ') { return i; }
+            }
+            return -1;
         }
 
         private void AppendColored(string line)
@@ -1749,6 +1893,8 @@ namespace AutoClicker.UI
             // Not while a selection is being dragged in the log: lines inserted under the mouse move the
             // text out from under it. They wait in the queue (bounded — the ring is the backstop).
             if (LogSelectionDragInProgress()) { return; }
+            // Round 62: a hold in here is Live debug's (UiStallWatch names it so).
+            using var doing = UiStallWatch.Doing("Live debug adding log lines");
 
             // Scrolled back down to the newest by hand: nothing is new below any more.
             if (_newBelow > 0 && FollowingTail())
@@ -1860,6 +2006,28 @@ namespace AutoClicker.UI
                     foreach (string line in passing) { AppendColored(line); }
                 }
                 _shownLines += passing.Count;
+
+                // The reader's place, put back BEFORE painting resumes. The insert took the caret to the end, and the view
+                // with it; put back after the thaw, Windows first showed the newest lines with the bar's thumb at the bottom,
+                // then scrolled back up to the reader — the text and the thumb jumped down and back at every batch, up to ten
+                // times a second, for anyone reading older lines (scratchpad/debugbars: 16 of 26 cover paints at the bottom
+                // and 17 moves of the text on show in ten batches). Held, the view repaints once, where the reader is.
+                if (follow)
+                {
+                    _log.SelectionStart = _log.TextLength;
+                    _log.SelectionLength = 0;
+                    _log.ScrollToCaret();
+                    // Bringing the caret into view also brings its column into view — the left edge, on the empty last
+                    // line: someone following the newest lines who had scrolled sideways to read the end of a long one was
+                    // put back at the left edge by the next batch (debugbars L4). Down to the newest, but where they were
+                    // sideways.
+                    KeepSideways(haveScroll, scroll);
+                }
+                else
+                {
+                    try { _log.Select(selStart, selLen); } catch { }
+                    if (haveScroll) { SetScrollPos(_log, scroll); }
+                }
             }
             finally
             {
@@ -1868,15 +2036,10 @@ namespace AutoClicker.UI
 
             if (follow)
             {
-                _log.SelectionStart = _log.TextLength;
-                _log.SelectionLength = 0;
-                _log.ScrollToCaret();
                 _newBelow = 0;
             }
             else
             {
-                try { _log.Select(selStart, selLen); } catch { }
-                if (haveScroll) { SetScrollPos(_log, scroll); }
                 // Read up the log, the reader is not carried down by new lines — so they arrived without a sign.
                 // Counted beside the filter, where a click brings the view down to them.
                 _newBelow += passing.Count;
@@ -1922,6 +2085,16 @@ namespace AutoClicker.UI
                 if (box != null && box.IsHandleCreated) { SendMessage(box.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref pos); }
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Puts the log back where the reader had scrolled sideways (<paramref name="was"/>.X), wherever it is now up and
+        /// down — after something that brought the caret into view, which brings its column into view as well.
+        /// </summary>
+        private void KeepSideways(bool known, Point was)
+        {
+            if (!known || was.X <= 0) { return; }
+            if (TryGetScrollPos(_log, out Point now) && now.X != was.X) { SetScrollPos(_log, new Point(was.X, now.Y)); }
         }
 
         /// <summary>Gives the log a paragraph mark after its last line, when it has none (see FlushPending).</summary>
@@ -1982,6 +2155,7 @@ namespace AutoClicker.UI
         /// </summary>
         private void ReloadFromRing(bool keepPlace = false)
         {
+            using var doing = UiStallWatch.Doing("Live debug reloading its log");
             try
             {
                 string anchor = null;
@@ -1990,6 +2164,8 @@ namespace AutoClicker.UI
                 {
                     anchor = TopEntryLine(out anchorOffset);
                 }
+                // And where they were sideways: the rebuild starts the text over at its left edge (debugbars L5).
+                bool knownSideways = TryGetScrollPos(_log, out Point sideways) && keepPlace;
 
                 // The ring already holds everything still waiting for the 100 ms append, so the queue is
                 // emptied first: those lines were shown by this rebuild AND appended again a moment later —
@@ -2027,6 +2203,17 @@ namespace AutoClicker.UI
                         _log.Clear();
                         foreach (string line in shown) { AppendColored(line); }
                     }
+
+                    // Where the view goes — the line the reader was on, or the newest — decided BEFORE painting resumes. Done
+                    // after the thaw, the new text was shown at its top, then (the caret put at the end) at the newest lines,
+                    // then back at the reader's line: the bar's thumb flashed top, bottom, middle at every rebuild — a filter,
+                    // Problems only, unpausing, a theme change, the trim (scratchpad/debugbars). Held, it repaints once, there.
+                    _log.SelectionStart = _log.TextLength;
+                    if (anchor == null || !ScrollLogTo(anchor, anchorOffset))
+                    {
+                        _log.ScrollToCaret();
+                    }
+                    KeepSideways(knownSideways, sideways);
                 }
                 finally
                 {
@@ -2035,11 +2222,6 @@ namespace AutoClicker.UI
 
                 _shownLines = shown.Count;
                 _newBelow = 0;   // a fresh view: what is below the reader now is not "new" to them
-                _log.SelectionStart = _log.TextLength;
-                if (anchor == null || !ScrollLogTo(anchor, anchorOffset))
-                {
-                    _log.ScrollToCaret();
-                }
                 _log.Invalidate();
                 UpdateMatchCount(shown.Count - dividers, total);
             }
@@ -2254,12 +2436,13 @@ namespace AutoClicker.UI
             string text;
             if (!filtering)
             {
-                text = Utils.Localization.F("{0} lines", total.ToString("N0"));
+                text = Utils.Localization.F("{0} lines", total.ToString("N0", Utils.Localization.NumberCulture));
                 _matchCount.ForeColor = _statsLabelColor;
             }
             else
             {
-                text = Utils.Localization.F("{0} of {1}", shown.ToString("N0"), total.ToString("N0"));
+                text = Utils.Localization.F("{0} of {1}", shown.ToString("N0", Utils.Localization.NumberCulture),
+                                            total.ToString("N0", Utils.Localization.NumberCulture));
                 _matchCount.ForeColor = shown == 0 ? _warnColor : _statsLabelColor;
             }
             // Say that older lines were put away, and when — or a cleared log reads as a quiet one.
@@ -2271,7 +2454,7 @@ namespace AutoClicker.UI
             bool newBelow = _newBelow > 0;
             if (newBelow)
             {
-                text += "  ·  " + Utils.Localization.F("{0} new below ↓", _newBelow.ToString("N0"));
+                text += "  ·  " + Utils.Localization.F("{0} new below ↓", _newBelow.ToString("N0", Utils.Localization.NumberCulture));
                 if (_titleTheme != null) { _matchCount.ForeColor = Theme.Readable(_titleTheme.Accent, _titleTheme.Surface, 4.5); }
             }
             _matchCount.Cursor = newBelow ? Cursors.Hand : Cursors.Default;

@@ -856,6 +856,61 @@ namespace AutoClicker.Utils
         /// </summary>
         public bool IsStarting => _starting;
 
+        /// <summary>
+        /// Why the last start gave up (round 47) — what MainForm acts on, where it used to read words in the English status
+        /// ("missing", "couldn't"…) and fall back to Windows Live Captions whatever the reason: also with no sound device at
+        /// all (a virtual machine), where Windows' captions have nothing to hear either, and on Windows 10, which has none.
+        /// </summary>
+        public enum StartProblem { None, NoModel, EngineFiles, ModelLoad, NoSoundDevice, NoMicrophone, Capture }
+
+        private volatile StartProblem _startProblem;
+        /// <summary>Set by CreateCapture when it opens nothing: which device kind was missing.</summary>
+        private volatile StartProblem _captureProblem;
+
+        /// <summary>Why the last start gave up; None while starting, running, or after a start that worked.</summary>
+        public StartProblem LastStartProblem => _startProblem;
+
+        /// <summary>Test seam for the start's device check: (any speaker, any microphone) — a PC with none, played by a harness.</summary>
+        internal static Func<(bool Render, bool Capture)> AudioPresenceForTest;
+
+        /// <summary>
+        /// A start that can't hear anything, told before a model of hundreds of MB is loaded for nothing: no device at all
+        /// (a virtual machine often has none), or captions on the microphone and none connected. Null when there is one.
+        /// </summary>
+        private string NoDeviceProblem(out StartProblem kind)
+        {
+            kind = StartProblem.None;
+            bool hasRender, hasCapture;
+            try
+            {
+                if (AudioPresenceForTest != null)
+                {
+                    (hasRender, hasCapture) = AudioPresenceForTest();
+                }
+                else
+                {
+                    using (var en = new MMDeviceEnumerator())
+                    {
+                        hasRender = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).Count > 0;
+                        hasCapture = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active).Count > 0;
+                    }
+                }
+            }
+            catch { return null; }   // can't tell: CreateCapture finds out
+            if (Mode == CaptureMode.Microphone)
+            {
+                if (hasCapture) { return null; }
+                kind = StartProblem.NoMicrophone;
+                return "No microphone is connected, so captions have nothing to hear. Plug one in or turn one on in Windows — "
+                       + "captions start by themselves once it appears.";
+            }
+            if (hasRender || hasCapture) { return null; }   // no speaker: CreateCapture hears the microphone instead
+            kind = StartProblem.NoSoundDevice;
+            return "This PC has no speakers, headphones or microphone Windows can use, so there is no sound for captions to hear. "
+                   + "A virtual machine often has none — turn on its sound in the VM's settings. Captions start by themselves once "
+                   + "a sound device appears.";
+        }
+
         // What a start is doing right now, for the start-up stall watch (ScreenStallWatch): which step held the screen.
         private volatile string _startStep = "";
         /// <summary>The start-up step under way ("loading the speech model onto the GPU", …), or "" between starts.</summary>
@@ -882,6 +937,8 @@ namespace AutoClicker.Utils
         public bool Start(string modelPath)
         {
             if (_running || _starting) return true;
+            _startProblem = StartProblem.None;
+            _captureProblem = StartProblem.None;
 
             // A Whisper model is a file; a Nemotron streaming model (round 35) is a folder of ONNX files.
             bool streaming = !string.IsNullOrEmpty(modelPath) && System.IO.Directory.Exists(modelPath);
@@ -889,7 +946,17 @@ namespace AutoClicker.Utils
                 || !(streaming ? NemotronStreaming.IsModelDir(modelPath) : System.IO.File.Exists(modelPath)))
             {
                 // Where a model actually comes from: "Settings > Captions" is not a place.
+                _startProblem = StartProblem.NoModel;
                 RaiseStatus("No speech model is installed. Download one with Models… on the Captions tab.");
+                return false;
+            }
+
+            // Nothing to hear at all: said now, not after the model has loaded (round 47).
+            string noDevice = NoDeviceProblem(out StartProblem deviceKind);
+            if (noDevice != null)
+            {
+                _startProblem = deviceKind;
+                RaiseStatus(noDevice);
                 return false;
             }
 
@@ -950,6 +1017,9 @@ namespace AutoClicker.Utils
                 {
                     _startStep = "loading the speech model (" + System.IO.Path.GetFileName(modelPath)
                                  + (RuntimeGpuRequested ? ") onto the graphics card" : ") into memory");
+                    // Microsoft's Visual C++ runtime before the engine's own files (round 47): Windows' copy, or the one
+                    // Tempo carries when this PC has none or an old one.
+                    VcRuntime.EnsureLoaded();
                     factory = WhisperFactory.FromPath(modelPath);
                     _startStep = "building the decoder";
                     // Detecting: start from the language the last session locked onto, if there is one (see
@@ -1035,12 +1105,25 @@ namespace AutoClicker.Utils
                         msg.IndexOf("native", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         ex is DllNotFoundException)
                     {
-                        RaiseStatus("Tempo's speech engine files are missing from the install. " +
-                                    "Reinstall Tempo (or rebuild), making sure the .dll files stay next " +
-                                    "to Tempo.exe. Meanwhile, Windows 11 Live Captions works without them.");
+                        _startProblem = StartProblem.EngineFiles;
+                        // The engine's files are there (they unpack with Tempo); what they need from Windows may not be
+                        // (round 47): said by name rather than "reinstall Tempo", which never helped.
+                        string runtime = VcRuntime.DiagnoseLoadFailure();
+                        Logger.Warn("[Captions] the Whisper engine didn't load: " + msg + (runtime != null ? " · " + runtime : ""));
+                        if (runtime != null)
+                        {
+                            RaiseStatus("Tempo's Whisper speech engine couldn't load: {0} Pick a Nemotron model with Models… (it doesn't "
+                                        + "need it), or install Microsoft's Visual C++ Redistributable (x64).", runtime);
+                        }
+                        else
+                        {
+                            RaiseStatus("Tempo's Whisper speech engine couldn't load on this PC ({0}). Pick a Nemotron model with "
+                                        + "Models… on the Captions tab — it runs on a different engine.", msg);
+                        }
                     }
                     else
                     {
+                        _startProblem = StartProblem.ModelLoad;
                         RaiseStatus("Couldn't load the speech model: {0}", ex.Message);
                     }
                     try { processor?.Dispose(); } catch { }
@@ -1067,6 +1150,7 @@ namespace AutoClicker.Utils
                 _startStep = "captioning";
                 if (_capture == null)
                 {
+                    _startProblem = _captureProblem != StartProblem.None ? _captureProblem : StartProblem.Capture;
                     RaiseStatus(captureError ?? "No audio device is available to listen to.");
                     try { processor?.Dispose(); } catch { }
                     try { factory?.Dispose(); } catch { }
@@ -1178,6 +1262,7 @@ namespace AutoClicker.Utils
             }
             catch (Exception ex)
             {
+                _startProblem = StartProblem.Capture;
                 RaiseStatus("Couldn't start audio capture: {0}", ex.Message);
                 _starting = false;
                 Stop();
@@ -1391,6 +1476,7 @@ namespace AutoClicker.Utils
                 nem = NemotronStreaming.TryLoad(modelPath, threads, StreamPauseSec, StreamMaxLineSec, out string why);
                 if (nem == null)
                 {
+                    _startProblem = StartProblem.ModelLoad;
                     RaiseStatus("Couldn't load the speech model: {0}", why ?? "?");
                     lease.Release();
                     _starting = false;
@@ -1424,6 +1510,7 @@ namespace AutoClicker.Utils
                 _startStep = "captioning";
                 if (_capture == null)
                 {
+                    _startProblem = _captureProblem != StartProblem.None ? _captureProblem : StartProblem.Capture;
                     RaiseStatus(captureError ?? "No audio device is available to listen to.");
                     try { nem.Dispose(); } catch { }
                     lease.Release();
@@ -1485,6 +1572,7 @@ namespace AutoClicker.Utils
             }
             catch (Exception ex)
             {
+                _startProblem = StartProblem.Capture;
                 RaiseStatus("Couldn't start audio capture: {0}", ex.Message);
                 _starting = false;
                 Stop();
@@ -2585,6 +2673,10 @@ namespace AutoClicker.Utils
             return builder.Build();
         }
 
+        /// <summary>Test seam: the capture an open makes, instead of a real device (a harness opens no microphone or speaker).
+        /// Tempo itself never sets it.</summary>
+        internal static Func<TempoTranscriber, IWaveIn> CaptureForTest;
+
         /// <summary>
         /// Creates the right capture object for the chosen mode, with detection and
         /// (in Auto) a fall back from system audio to a microphone. Returns null with
@@ -2594,6 +2686,7 @@ namespace AutoClicker.Utils
         {
             error = null;
             description = "";
+            if (CaptureForTest != null) { return CaptureForTest(this); }
 
             bool hasRender = false;
             bool hasCapture = false;
@@ -2628,6 +2721,7 @@ namespace AutoClicker.Utils
                         description = "microphone (no speaker found)";
                         return OpenMicCapture();
                     }
+                    _captureProblem = StartProblem.NoSoundDevice;
                     error = "This PC has no speaker/playback device, so Tempo can't capture system audio. " +
                             "Plug in or enable an output device, or connect a microphone, to use Tempo's own captions.";
                     return null;
@@ -2653,6 +2747,7 @@ namespace AutoClicker.Utils
             // Microphone mode.
             if (!hasCapture)
             {
+                _captureProblem = StartProblem.NoMicrophone;
                 error = "No microphone or input device was found for Tempo's captions.";
                 return null;
             }
@@ -3427,6 +3522,7 @@ namespace AutoClicker.Utils
                 {
                     return;    // another reopen is mid-flight — it opens the same default
                 }
+                bool tornDown = false, recording = false;
                 try
                 {
                     // Stop() can land between the caller's _running check and this task
@@ -3455,9 +3551,23 @@ namespace AutoClicker.Utils
                             return;
                         }
                     }
+                    // The same for captions on the microphone (round 47): every change in Windows' list of sound devices now
+                    // asks for a follow (a microphone plugged in or picked again), and the one already open, healthy and the
+                    // one to hear is kept rather than reopened with a gap.
+                    if (_activeMode == CaptureMode.Microphone && Mode == CaptureMode.Microphone && !_captureLost && _capture != null)
+                    {
+                        string open = _openDeviceId;
+                        string target = AudioDeviceSelection.ResolveId(DataFlow.Capture);
+                        if (open != null && target != null &&
+                            string.Equals(open, target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return;
+                        }
+                    }
 
                     var old = _capture;
                     _capture = null;
+                    tornDown = true;
                     try
                     {
                         if (old != null)
@@ -3486,6 +3596,7 @@ namespace AutoClicker.Utils
                     fresh.RecordingStopped += OnRecordingStopped;
                     _capture = fresh;
                     fresh.StartRecording();
+                    recording = true;
                     _captureLost = false;      // recovered
                     _captureRestarts = 0;      // fresh budget for the next incident
                     EnsureKeepAlive();
@@ -3498,6 +3609,16 @@ namespace AutoClicker.Utils
                 catch (Exception ex)
                 {
                     Logger.Warn("[Captions] follow-device reopen failed: " + ex.Message);
+                    // The old capture was gone and the new one never started (a device busy or still connecting): flagged
+                    // lost, so the next device change opens one again (round 53). Left as it was, the new capture looked
+                    // healthy on the very device to hear, the check at the top skipped every later follow, and captions
+                    // stayed deaf — saying nothing — until switched off and on.
+                    if (tornDown && !recording && _running)
+                    {
+                        _captureLost = true;
+                        RaiseStatus("Captions lost the audio device and couldn't reconnect. " +
+                                    "Turn Live Captions off and on again to resume.");
+                    }
                 }
                 finally
                 {
@@ -3524,7 +3645,7 @@ namespace AutoClicker.Utils
                 int attempt = _captureRestarts;
                 System.Threading.Tasks.Task.Run(async () =>
                 {
-                    bool tookGuard = false;
+                    bool tookGuard = false, recording = false;
                     try
                     {
                         await System.Threading.Tasks.Task.Delay(1200);
@@ -3569,6 +3690,7 @@ namespace AutoClicker.Utils
                         fresh.RecordingStopped += OnRecordingStopped;
                         _capture = fresh;
                         fresh.StartRecording();
+                        recording = true;
                         _captureLost = false;      // recovered
                         _captureRestarts = 0;      // fresh budget for the next incident
                         // Follow the device change: re-point the keep-alive at the new
@@ -3581,6 +3703,9 @@ namespace AutoClicker.Utils
                     catch (Exception ex)
                     {
                         Logger.Warn("Audio capture reopen failed: " + ex.Message);
+                        // Deaf, as when no device was found above: flagged lost, so a later device change reconnects
+                        // (round 53) — a capture that never started otherwise looked healthy to every follow after it.
+                        if (tookGuard && !recording && _running) { _captureLost = true; }
                         RaiseStatus("Captions lost the audio device and couldn't reconnect. " +
                                     "Turn Live Captions off and on again to resume.");
                     }

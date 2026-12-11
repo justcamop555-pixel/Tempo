@@ -1430,6 +1430,10 @@ namespace AutoClicker.Models
             // Anti-AFK presses at least every 18 minutes: Roblox disconnects at 20 (a hand-edited 0 pressed every look).
             if (RobloxAntiAfkMinutes < 1 || RobloxAntiAfkMinutes > 18) { RobloxAntiAfkMinutes = 15; }
             if (RobloxAntiAfkSkip == null) { RobloxAntiAfkSkip = new System.Collections.Generic.List<long>(); }
+            // Test builds of round 46 learned accounts to launch on the newest Roblox copy for good ("RobloxNewestClientUsers").
+            // Round 63 found the cause was a picked version Roblox no longer plays, for every account alike: launches now start
+            // the version Roblox plays, and the old list is dropped rather than carried along as an unknown field.
+            UnknownFields?.Remove("RobloxNewestClientUsers");
 
             // One entry per tab, in lower case, and never Accounts (AccountsPlacement says where that one lives).
             var windowed = new System.Collections.Generic.List<string>();

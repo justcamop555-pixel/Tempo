@@ -89,9 +89,12 @@ namespace AutoClicker.UI
                 GdiDib picture = Capture(form.Handle, out Rectangle bounds);
                 long pictureMs = clock.ElapsedMilliseconds;
                 if (picture == null) { LastWayOut = Stamp() + " · not played (no picture of the window)"; return false; }
+                // A see-through window (Settings › Window › Opacity) is a layered window, which Windows 11 does not round:
+                // its picture keeps the window's square corners and its opacity (round 66).
+                bool seeThrough = form.Opacity < 0.999;
                 var player = new Player(picture, bounds, form.Handle, exit: true,
-                                        rounded: Utils.WindowsVersion.IsWindows11OrNewer && form.WindowState != FormWindowState.Maximized,
-                                        dpi: form.DeviceDpi, clickThrough: true);
+                                        rounded: Utils.WindowsVersion.IsWindows11OrNewer && form.WindowState != FormWindowState.Maximized && !seeThrough,
+                                        dpi: form.DeviceDpi, clickThrough: true, opacity: form.Opacity);
                 var t = new Thread(player.Run) { IsBackground = true, Name = "Tempo exit animation" };
                 t.Start();
                 bool up = player.Settle();
@@ -164,9 +167,11 @@ namespace AutoClicker.UI
                 long pictureMs = clock.ElapsedMilliseconds;
                 if (picture == null) { LastWayIn = Stamp() + " · not played (no picture of the window)"; return false; }
                 IntPtr hwnd = form.Handle;
+                // As the way out: a see-through window's picture comes in to the window's own opacity, with square corners.
+                bool seeThrough = form.Opacity < 0.999;
                 var player = new Player(picture, bounds, hwnd, exit: false,
-                                        rounded: Utils.WindowsVersion.IsWindows11OrNewer && form.WindowState != FormWindowState.Maximized,
-                                        dpi: form.DeviceDpi, clickThrough: false);
+                                        rounded: Utils.WindowsVersion.IsWindows11OrNewer && form.WindowState != FormWindowState.Maximized && !seeThrough,
+                                        dpi: form.DeviceDpi, clickThrough: false, opacity: form.Opacity);
                 // At the end, on the animation's thread: the real window comes back under the last frame. The UI thread is
                 // asked to do it (its own record of the cloak stays true); if it is busy for a second, it is done from here.
                 player.AtEnd = () =>
@@ -305,7 +310,14 @@ namespace AutoClicker.UI
                 return Interlocked.CompareExchange(ref _state, 2, 0) == 1 || Volatile.Read(ref _state) == 1;
             }
 
-            public Player(GdiDib picture, Rectangle bounds, IntPtr window, bool exit, bool rounded, int dpi, bool clickThrough)
+            /// <summary>
+            /// The window's own opacity (Settings › Window › Opacity), 0–1: the picture fades to (and from) that, not to fully
+            /// solid. At 1 it is as before. Round 66: a 70 % window went opaque for the way out's first frame and the way in's
+            /// last — a solid flash of the whole window over a see-through one (filmed on the screen).
+            /// </summary>
+            private readonly double _opacity;
+
+            public Player(GdiDib picture, Rectangle bounds, IntPtr window, bool exit, bool rounded, int dpi, bool clickThrough, double opacity = 1.0)
             {
                 _picture = picture;
                 _bounds = bounds;
@@ -313,6 +325,7 @@ namespace AutoClicker.UI
                 _exit = exit;
                 _rounded = rounded;
                 _clickThrough = clickThrough;
+                _opacity = Math.Max(0.0, Math.Min(1.0, opacity));
                 double scale = Math.Max(1.0, dpi / 96.0);
                 _margin = (int)Math.Round(18 * scale);
                 _radius = rounded ? (int)Math.Round(8 * scale) : 0;
@@ -508,7 +521,8 @@ namespace AutoClicker.UI
                 // Out: the fade holds a moment and then goes (ease-in) — a fade that went at once (ease-out) left the
                 // window too faint to see after ~70 ms. In: there almost at once, then settling.
                 double a = _exit ? 1.0 - Motion.EaseInQuad(t) : Motion.EaseOutCubic(Math.Min(1.0, t / 0.8));
-                return (byte)Math.Max(0, Math.Min(255, (int)Math.Round(255 * a)));
+                // Up to the window's own opacity: a see-through window's picture is see-through as much.
+                return (byte)Math.Max(0, Math.Min(255, (int)Math.Round(255 * a * _opacity)));
             }
 
             /// <summary>Until the screen has shown the frame just given (DWM), or about a 60 Hz frame where it can't tell.</summary>

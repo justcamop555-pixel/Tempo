@@ -72,6 +72,21 @@ namespace AutoClicker.UI
             var cancel = UiFactory.Button("Cancel", 220, 286, 90, 30);
             cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
 
+            // What the less obvious fields mean (round 51: the dialog had no tips).
+            var tips = new ToolTip();
+            FormClosed += (s, e) => tips.Dispose();
+            void Tip(Control c, string english)
+            {
+                string text = Utils.Localization.T(english);
+                TipStyle.Set(tips, c, text);
+                c.AccessibleDescription = text;
+            }
+            Tip(_labelText, "A name for this point, to tell it apart in the list.");
+            Tip(pickBtn, "Pick the point by clicking on the screen.");
+            Tip(_dwellNum, "How long to wait after clicking this point before moving on, in milliseconds. 0 uses the Clicker tab's interval.");
+            Tip(_repeatNum, "How many times to click this point before moving on to the next one.");
+            Tip(_enabledCheck, "Untick to skip this point while keeping it in the list.");
+
             Controls.Add(_labelText);
             Controls.Add(_xNum);
             Controls.Add(_yNum);

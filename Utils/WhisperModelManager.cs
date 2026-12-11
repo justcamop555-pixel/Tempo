@@ -36,9 +36,16 @@ namespace AutoClicker.Utils
         /// </summary>
         public bool IsStreaming { get; }
 
-        /// <summary>A streaming model's archive: its SHA-256 (lower-case hex) and size in bytes, as published.</summary>
-        public string ArchiveSha256 { get; }
+        /// <summary>
+        /// The download's SHA-256 (lower-case hex) and size in bytes, as published: a streaming model's archive, or a Whisper
+        /// model's file (round 62 — read from the Hugging Face repository's own listing on 2026-12-08, and checked against the
+        /// files already on the user's PC). Null / 0 when not known: the download is then only checked for being a model.
+        /// </summary>
+        public string Sha256 { get; }
         public long DownloadBytes { get; }
+
+        /// <summary>A streaming model's archive checksum (the same as <see cref="Sha256"/>).</summary>
+        public string ArchiveSha256 => Sha256;
 
         private readonly bool _englishOnly;
 
@@ -51,13 +58,21 @@ namespace AutoClicker.Utils
             DownloadUrl = downloadUrl;
         }
 
+        /// <summary>A Whisper model whose published SHA-256 and size are known.</summary>
+        public WhisperModelInfo(string key, string fileName, string label, string note, string downloadUrl, string sha256, long bytes)
+            : this(key, fileName, label, note, downloadUrl)
+        {
+            Sha256 = sha256;
+            DownloadBytes = bytes;
+        }
+
         /// <summary>A Nemotron streaming model: <paramref name="dirName"/> is the folder its archive unpacks to.</summary>
         public WhisperModelInfo(string key, string dirName, string label, string note, string archiveUrl,
                                 string archiveSha256, long downloadBytes, bool englishOnly)
             : this(key, dirName, label, note, archiveUrl)
         {
             IsStreaming = true;
-            ArchiveSha256 = archiveSha256;
+            Sha256 = archiveSha256;
             DownloadBytes = downloadBytes;
             _englishOnly = englishOnly;
         }
@@ -87,59 +102,77 @@ namespace AutoClicker.Utils
         // the genuinely useful middle of this range and were missing entirely.
         private const string Repo = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 
+        // Round 62: each file's SHA-256 and size as the repository publishes them (its tree listing, 2026-12-08); the five on the
+        // user's PC (base.en, medium.en, large-v3-turbo and its q5_0, large-v3) have exactly those sizes, and base.en and the
+        // turbo q5_0 those hashes. A download is checked against them before it is used: a speech model that is cut short or
+        // corrupted is not an error whisper.cpp reports politely.
         public static readonly IReadOnlyList<WhisperModelInfo> Available = new List<WhisperModelInfo>
         {
             new WhisperModelInfo("tiny",   "ggml-tiny.en.bin",  "Tiny (fastest, English)",
                 "74 MB \u00b7 instant even on weak PCs; rough accuracy. English only.",
-                Repo + "ggml-tiny.en.bin"),
+                Repo + "ggml-tiny.en.bin",
+                "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f", 77704715),
             new WhisperModelInfo("tiny-ml", "ggml-tiny.bin",    "Tiny (fastest, any language)",
                 "74 MB \u00b7 the same speed as Tiny, but understands 90+ languages.",
-                Repo + "ggml-tiny.bin"),
+                Repo + "ggml-tiny.bin",
+                "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", 77691713),
             new WhisperModelInfo("base",   "ggml-base.en.bin",  "Base (fast, English)",
                 "141 MB \u00b7 fast with fair accuracy. English only.",
-                Repo + "ggml-base.en.bin"),
+                Repo + "ggml-base.en.bin",
+                "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002", 147964211),
             new WhisperModelInfo("base-ml", "ggml-base.bin",    "Base (fast, any language)",
                 "141 MB \u00b7 Base speed and accuracy across 90+ languages.",
-                Repo + "ggml-base.bin"),
+                Repo + "ggml-base.bin",
+                "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", 147951465),
             // Quantised Small: Small's hearing at Base's footprint. The best
             // accuracy-per-megabyte in the whole list and the first thing to try when
             // a bigger model can't hold real time.
             new WhisperModelInfo("small-q5", "ggml-small-q5_1.bin", "Small Compact (any language)",
                 "181 MB \u00b7 Small's accuracy at a third of the size and CPU. 90+ languages.",
-                Repo + "ggml-small-q5_1.bin"),
+                Repo + "ggml-small-q5_1.bin",
+                "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", 190085487),
             new WhisperModelInfo("small",  "ggml-small.en.bin", "Small (balanced, English)",
                 "465 MB \u00b7 better accuracy, a bit more CPU. English only.",
-                Repo + "ggml-small.en.bin"),
+                Repo + "ggml-small.en.bin",
+                "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d", 487614201),
             new WhisperModelInfo("small-ml", "ggml-small.bin",  "Small (balanced, any language)",
                 "465 MB \u00b7 Small accuracy across 90+ languages.",
-                Repo + "ggml-small.bin"),
+                Repo + "ggml-small.bin",
+                "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", 487601967),
             new WhisperModelInfo("medium-q5", "ggml-medium-q5_0.bin", "Medium Compact (any language)",
                 "514 MB \u00b7 Medium's accuracy at a third of the size. 90+ languages.",
-                Repo + "ggml-medium-q5_0.bin"),
+                Repo + "ggml-medium-q5_0.bin",
+                "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f", 539212467),
             // The compressed (5-bit quantised) build of Large Turbo: near-identical
             // hearing at a third of the size and noticeably less CPU per chunk \u2014
             // the pick when full Large Turbo can't hold real time (busy/mid PCs).
             new WhisperModelInfo("large-q5", "ggml-large-v3-turbo-q5_0.bin", "Large Turbo Compact (fast, any language)",
                 "547 MB \u00b7 Large Turbo hearing at a third of the size and less CPU \u2014 great when the full one lags. 90+ languages.",
-                Repo + "ggml-large-v3-turbo-q5_0.bin"),
+                Repo + "ggml-large-v3-turbo-q5_0.bin",
+                "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", 574041195),
             new WhisperModelInfo("large-v3-q5", "ggml-large-v3-q5_0.bin", "Large v3 Compact (accurate, any language)",
                 "1.0 GB \u00b7 full Large v3 hearing, compressed. Slower than Turbo but hears more. 90+ languages.",
-                Repo + "ggml-large-v3-q5_0.bin"),
+                Repo + "ggml-large-v3-q5_0.bin",
+                "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1", 1081140203),
             new WhisperModelInfo("medium", "ggml-medium.en.bin","Medium (accurate, English)",
                 "1.4 GB \u00b7 high accuracy, needs a strong CPU/GPU. English only.",
-                Repo + "ggml-medium.en.bin"),
+                Repo + "ggml-medium.en.bin",
+                "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356", 1533774781),
             new WhisperModelInfo("medium-ml", "ggml-medium.bin", "Medium (accurate, any language)",
                 "1.4 GB \u00b7 Medium accuracy across 90+ languages. Needs a strong CPU/GPU.",
-                Repo + "ggml-medium.bin"),
+                Repo + "ggml-medium.bin",
+                "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208", 1533763059),
             new WhisperModelInfo("large",  "ggml-large-v3-turbo.bin", "Large Turbo (best all-round, any language)",
                 "1.5 GB \u00b7 near Large v3 accuracy at several times the speed \u2014 the pick for live captions. 90+ languages.",
-                Repo + "ggml-large-v3-turbo.bin"),
+                Repo + "ggml-large-v3-turbo.bin",
+                "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", 1624555275),
             // The full, undistilled v3. Hears the most of anything here and is far too
             // slow for live captions on a CPU \u2014 it earns its place only on the GPU
             // engine, which is why it sits last rather than being called "best".
             new WhisperModelInfo("large-v3", "ggml-large-v3.bin", "Large v3 (most accurate, GPU recommended)",
                 "2.9 GB \u00b7 hears the most, decodes the slowest. Realistic only on the GPU engine. 90+ languages.",
-                Repo + "ggml-large-v3.bin"),
+                Repo + "ggml-large-v3.bin",
+                "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2", 3095033483),
             // Round 35 (2026-11-17, the user: "add Nemotron streaming \u2026 because it is strongest overall for local model"):
             // NVIDIA's streaming models in sherpa-onnx's int8 exports \u2014 folders, run by NemotronStreaming on the processor,
             // whatever the GPU setting. Their words come out ~0.6 s after they are said and never change (Whisper: 1.7\u20133 s,
@@ -169,6 +202,24 @@ namespace AutoClicker.Utils
                 if (m.IsStreaming && string.Equals(m.Key, key, StringComparison.OrdinalIgnoreCase)) { return true; }
             }
             return false;
+        }
+
+        /// <summary>
+        /// About how much of the PC's memory a model takes while captions run, in MB (round 47; measured with
+        /// scratchpad/ramcheck on 2026-11-28): Nemotron 0.6b int8 ~780 MB once it has heard half a minute; Whisper on the
+        /// processor its file and a little more (base.en +151 MB, Large Turbo q5 +555 MB); on the graphics card its weights go
+        /// to video memory instead. Everything goes back when captions stop (two loads in a row: no growth).
+        /// </summary>
+        public static long EstimatedMemoryMb(string modelPath, bool onGpu)
+        {
+            try
+            {
+                if (IsStreamingPath(modelPath)) { return 800; }
+                if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath)) { return 0; }
+                long file = new FileInfo(modelPath).Length / 1048576;
+                return onGpu ? 150 : file + 30;
+            }
+            catch { return 0; }
         }
 
         /// <summary>True when <paramref name="path"/> is where a streaming model lives (a folder).</summary>
@@ -403,6 +454,21 @@ namespace AutoClicker.Utils
             return null;
         }
 
+        /// <summary>What a model download is doing, for the download window's status line.</summary>
+        public enum DownloadStep
+        {
+            /// <summary>Asking the server for the file (try 1).</summary>
+            Connecting,
+            /// <summary>Bytes are arriving.</summary>
+            Downloading,
+            /// <summary>The connection dropped or stalled, or an earlier download is being carried on (try N of M).</summary>
+            Resuming,
+            /// <summary>Every byte is in; its SHA-256 is being compared with the published one.</summary>
+            Checking,
+            /// <summary>A streaming model's archive is being unpacked.</summary>
+            Unpacking
+        }
+
         /// <summary>
         /// Downloads the given model into the models folder, reporting progress and
         /// honouring a cancel check. Writes to a temp file and renames on success so
@@ -413,53 +479,134 @@ namespace AutoClicker.Utils
             => Download(model, onProgress, isCancelled, out error, null);
 
         /// <summary>
-        /// The same, telling <paramref name="onPhase"/> (English, to translate) when a streaming model's archive moves on
-        /// from downloading to being checked and unpacked.
+        /// The same, telling <paramref name="onPhase"/> (English, to translate) when the download moves on to being checked
+        /// (and a streaming model's archive to being unpacked).
         /// </summary>
         public static bool Download(WhisperModelInfo model, Action<long, long> onProgress,
             Func<bool> isCancelled, out string error, Action<string> onPhase)
+            => Download(model, onProgress, isCancelled, System.Threading.CancellationToken.None, out error,
+                        onPhase == null ? null : (Action<DownloadStep, int, int>)((step, attempt, of) =>
+                        {
+                            if (step == DownloadStep.Checking) { onPhase("Checking the download…"); }
+                            else if (step == DownloadStep.Unpacking) { onPhase("Unpacking the model — about a minute…"); }
+                        }));
+
+        /// <summary>
+        /// Round 62: the download through <see cref="ModelFetch"/> — resumed by itself when the connection drops or stalls (up to
+        /// four tries), cancelled at once by <paramref name="cancel"/> or <paramref name="isCancelled"/>, and checked against the
+        /// file's published size and SHA-256 before it takes the model's name. <paramref name="onStep"/> hears each step with
+        /// the try it is on. <paramref name="error"/> comes back translated.
+        /// </summary>
+        public static bool Download(WhisperModelInfo model, Action<long, long> onProgress, Func<bool> isCancelled,
+            System.Threading.CancellationToken cancel, out string error, Action<DownloadStep, int, int> onStep)
         {
             error = null;
             if (model == null || string.IsNullOrWhiteSpace(model.DownloadUrl))
             {
-                error = "No download link for this model.";
+                error = Localization.T("No download link for this model.");
                 return false;
             }
+            Action<ModelFetch.Phase, int, int> fetchPhase = onStep == null ? null : (p, attempt, of) =>
+                onStep(p == ModelFetch.Phase.Connecting ? DownloadStep.Connecting
+                     : p == ModelFetch.Phase.Resuming ? DownloadStep.Resuming : DownloadStep.Downloading, attempt, of);
             if (model.IsStreaming)
             {
-                return DownloadStreaming(model, onProgress, isCancelled, onPhase, out error);
+                return DownloadStreaming(model, onProgress, isCancelled, cancel, onStep, fetchPhase, out error);
             }
 
             string finalPath = PathFor(model);
             string tempPath = finalPath + ".part";
+            bool cancelled() => cancel.IsCancellationRequested || (isCancelled != null && isCancelled());
 
             try
             {
-                if (!Fetch(model.DownloadUrl, tempPath, onProgress, isCancelled, out error)) { return false; }
+                if (!RoomFor(model.DownloadBytes, tempPath, out error)) { return false; }
+                if (!ModelFetch.Fetch(model.DownloadUrl, tempPath, model.DownloadBytes, onProgress, fetchPhase, isCancelled, cancel,
+                                      model.FileName, out error))
+                {
+                    return false;
+                }
 
-                // A real model is tens of MB; reject an obvious error page.
                 var info = new FileInfo(tempPath);
                 if (!info.Exists || info.Length < 1024 * 1024)
                 {
-                    error = "The downloaded model looks incomplete.";
+                    // A real model is tens of MB: an error page, or nothing.
+                    error = Localization.T("The downloaded model looks incomplete.") + " " + Localization.T("Press Download to try again.");
                     TryDelete(tempPath);
                     return false;
                 }
 
-                // Atomic-ish swap into place.
-                try { if (File.Exists(finalPath)) File.Delete(finalPath); } catch { }
-                File.Move(tempPath, finalPath);
+                if (model.DownloadBytes > 0 && info.Length == model.DownloadBytes && !string.IsNullOrEmpty(model.Sha256))
+                {
+                    // The published file's size: it must be the published file, byte for byte.
+                    onStep?.Invoke(DownloadStep.Checking, 0, 0);
+                    string sha = ModelFetch.Sha256Of(tempPath, cancelled);
+                    if (sha == null)
+                    {
+                        error = Localization.T("The download was cancelled.");
+                        return false;
+                    }
+                    if (!string.Equals(sha, model.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryDelete(tempPath);
+                        Logger.Warn("[Model] " + model.FileName + ": SHA-256 " + sha + " where " + model.Sha256 + " was published — deleted.");
+                        error = Localization.T("The downloaded model isn't the one that was published (its checksum differs), so it was deleted. Press Download to try again.");
+                        return false;
+                    }
+                }
+                else
+                {
+                    // Not the size Tempo knows (the repository may have replaced the file since): it must at least be a
+                    // ggml speech model, or whisper.cpp would be handed something it cannot read.
+                    WhisperModelFacts facts = ReadFacts(tempPath);
+                    if (!facts.Valid)
+                    {
+                        TryDelete(tempPath);
+                        Logger.Warn("[Model] " + model.FileName + ": the download (" + info.Length + " bytes) is not a speech model: "
+                                    + facts.Problem + " — deleted.");
+                        error = Localization.T("The downloaded file isn't a speech model, so it was deleted. Press Download to try again.");
+                        return false;
+                    }
+                    if (model.DownloadBytes > 0)
+                    {
+                        Logger.Warn("[Model] " + model.FileName + ": " + info.Length + " bytes where " + model.DownloadBytes
+                                    + " were published — the host may have replaced the file; it reads as a " + facts.Name + " model, so it is kept.");
+                    }
+                }
+
+                ModelFetch.MoveIntoPlace(tempPath, finalPath);
+                Logger.Info("[Model] " + model.Key + " downloaded and checked (" + (info.Length / 1048576) + " MB).");
                 return true;
             }
             catch (Exception ex)
             {
-                // A network failure leaves the partial file in place so the next attempt
-                // resumes rather than restarting. Only a file that turned out to be
-                // GARBAGE (above) is deleted.
-                error = "Couldn't download the model: " + ex.Message +
-                        " — press Download again to carry on from where it stopped.";
+                // What has arrived stays on disk (a whole file too, when only the move failed): the next attempt carries on.
+                Logger.Warn("[Model] " + model.FileName + ": " + ex.GetType().Name + ": " + ex.Message);
+                error = Localization.F("Couldn't download the model: {0}", ex.Message) + " "
+                        + Localization.T("Press Download again to carry on from where it stopped.");
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Whether the drive with the models folder has room for what is still to come (plus 64 MB), with the reason when not.
+        /// A drive that cannot say is given the benefit of the doubt.
+        /// </summary>
+        private static bool RoomFor(long bytes, string partPath, out string error)
+        {
+            error = null;
+            if (bytes <= 0) { return true; }
+            try
+            {
+                long have = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                long need = Math.Max(0, bytes - have) + 64L * 1024 * 1024;
+                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(partPath))).AvailableFreeSpace;
+                if (free >= need) { return true; }
+                error = Localization.F("There isn't room for the model: it needs about {0} MB free on the drive with Tempo's models folder, and {1} MB are. Free some space and press Download again.",
+                                       need / 1048576, free / 1048576);
+                return false;
+            }
+            catch { return true; }
         }
 
         /// <summary>
@@ -469,7 +616,8 @@ namespace AutoClicker.Utils
         /// cancel while unpacking keeps it, so Download picks up from the check instead of fetching 450 MB again.
         /// </summary>
         private static bool DownloadStreaming(WhisperModelInfo model, Action<long, long> onProgress, Func<bool> isCancelled,
-                                              Action<string> onPhase, out string error)
+                                              System.Threading.CancellationToken cancel, Action<DownloadStep, int, int> onStep,
+                                              Action<ModelFetch.Phase, int, int> fetchPhase, out string error)
         {
             error = null;
             string models = GetModelsDirectory();
@@ -477,29 +625,31 @@ namespace AutoClicker.Utils
             string tempPath = Path.Combine(models, archiveName + ".part");
             string unpackDir = Path.Combine(models, ".unpack-" + model.Key);
             string finalDir = PathFor(model);
+            bool cancelled() => cancel.IsCancellationRequested || (isCancelled != null && isCancelled());
             try
             {
                 // An unpack Tempo was closed in the middle of (any model's) leaves a scratch folder of up to 700 MB.
                 foreach (string stale in Directory.GetDirectories(models, ".unpack-*")) { TryDeleteDir(stale); }
-                var part = new FileInfo(tempPath);
-                // Longer than the archive is never a good start (a resume would ask for bytes past its end).
-                if (part.Exists && model.DownloadBytes > 0 && part.Length > model.DownloadBytes) { TryDelete(tempPath); part.Refresh(); }
-                bool whole = part.Exists && part.Length == model.DownloadBytes;
-                if (whole) { onProgress?.Invoke(part.Length, part.Length); }
-                else if (!Fetch(model.DownloadUrl, tempPath, onProgress, isCancelled, out error)) { return false; }
-
-                onPhase?.Invoke("Checking the download…");
-                string sha = Sha256Of(tempPath, isCancelled);
-                if (sha == null)
+                if (!RoomFor(model.DownloadBytes, tempPath, out error)) { return false; }
+                // A whole archive already there (cancelled while unpacking, or the unpack failed) is not fetched again.
+                if (!ModelFetch.Fetch(model.DownloadUrl, tempPath, model.DownloadBytes, onProgress, fetchPhase, isCancelled, cancel,
+                                      archiveName, out error))
                 {
-                    error = "The download was cancelled.";
                     return false;
                 }
-                if (!string.Equals(sha, model.ArchiveSha256, StringComparison.OrdinalIgnoreCase))
+
+                onStep?.Invoke(DownloadStep.Checking, 0, 0);
+                string sha = ModelFetch.Sha256Of(tempPath, cancelled);
+                if (sha == null)
+                {
+                    error = Localization.T("The download was cancelled.");
+                    return false;
+                }
+                if (!string.Equals(sha, model.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     TryDelete(tempPath);
-                    Logger.Warn("[Model] " + archiveName + ": SHA-256 " + sha + " where " + model.ArchiveSha256 + " was published — deleted.");
-                    error = "The downloaded model isn't the one that was published (its checksum differs), so it was deleted. Press Download to try again.";
+                    Logger.Warn("[Model] " + archiveName + ": SHA-256 " + sha + " where " + model.Sha256 + " was published — deleted.");
+                    error = Localization.T("The downloaded model isn't the one that was published (its checksum differs), so it was deleted. Press Download to try again.");
                     return false;
                 }
 
@@ -510,16 +660,15 @@ namespace AutoClicker.Utils
                     long need = model.DownloadBytes * 3 / 2 + 64L * 1024 * 1024;
                     if (free < need)
                     {
-                        error = "There isn't room to unpack the model: it needs about " + (need / 1048576) + " MB free on the drive with "
-                                + "Tempo's models folder, and " + (free / 1048576) + " MB are. The download is kept — free some space and "
-                                + "press Download again.";
+                        error = Localization.F("There isn't room to unpack the model: it needs about {0} MB free on the drive with Tempo's models folder, and {1} MB are. The download is kept — free some space and press Download again.",
+                                               need / 1048576, free / 1048576);
                         return false;
                     }
                 }
                 catch { /* a drive that can't say: try anyway */ }
 
-                onPhase?.Invoke("Unpacking the model — about a minute…");
-                if (!Unpack(tempPath, unpackDir, isCancelled, out error))
+                onStep?.Invoke(DownloadStep.Unpacking, 0, 0);
+                if (!Unpack(tempPath, unpackDir, cancelled, out error))
                 {
                     TryDeleteDir(unpackDir);
                     return false;
@@ -528,7 +677,7 @@ namespace AutoClicker.Utils
                 if (!NemotronStreaming.IsModelDir(inner))
                 {
                     TryDeleteDir(unpackDir);
-                    error = "The downloaded archive didn't hold the model's files.";
+                    error = Localization.T("The downloaded archive didn't hold the model's files.");
                     return false;
                 }
                 // The model's own sample recordings: not needed.
@@ -543,26 +692,10 @@ namespace AutoClicker.Utils
             catch (Exception ex)
             {
                 TryDeleteDir(unpackDir);
-                error = "Couldn't download the model: " + ex.Message +
-                        " — press Download again to carry on from where it stopped.";
+                Logger.Warn("[Model] " + archiveName + ": " + ex.GetType().Name + ": " + ex.Message);
+                error = Localization.F("Couldn't download the model: {0}", ex.Message) + " "
+                        + Localization.T("Press Download again to carry on from where it stopped.");
                 return false;
-            }
-        }
-
-        /// <summary>The file's SHA-256 (lower-case hex), or null when cancelled part-way.</summary>
-        private static string Sha256Of(string path, Func<bool> isCancelled)
-        {
-            using (var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256))
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan))
-            {
-                var buf = new byte[1 << 20];
-                int n;
-                while ((n = fs.Read(buf, 0, buf.Length)) > 0)
-                {
-                    if (isCancelled != null && isCancelled()) { return null; }
-                    hash.AppendData(buf, 0, n);
-                }
-                return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
             }
         }
 
@@ -576,8 +709,8 @@ namespace AutoClicker.Utils
             string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
             if (!File.Exists(tar))
             {
-                error = "Windows' own tar (tar.exe) is missing, so the model can't be unpacked here. Unpack "
-                        + Path.GetFileName(archive) + " into the models folder with 7-Zip instead.";
+                error = Localization.F("Windows' own tar (tar.exe) is missing, so the model can't be unpacked here. Unpack {0} into the models folder with 7-Zip instead.",
+                                       Path.GetFileName(archive));
                 return false;
             }
             TryDeleteDir(intoDir);
@@ -602,7 +735,7 @@ namespace AutoClicker.Utils
             var errText = new System.Text.StringBuilder();
             using (var p = System.Diagnostics.Process.Start(psi))
             {
-                if (p == null) { error = "Windows' tar didn't start."; return false; }
+                if (p == null) { error = Localization.T("Windows' tar didn't start."); return false; }
                 p.ErrorDataReceived += (s, e) => { if (e.Data != null) { lock (errText) { errText.AppendLine(e.Data); } } };
                 p.OutputDataReceived += (s, e) => { };
                 p.BeginErrorReadLine();
@@ -613,7 +746,7 @@ namespace AutoClicker.Utils
                     {
                         try { p.Kill(true); } catch { }
                         try { p.WaitForExit(5000); } catch { }
-                        error = "The download was cancelled.";
+                        error = Localization.T("The download was cancelled.");
                         return false;
                     }
                 }
@@ -623,7 +756,8 @@ namespace AutoClicker.Utils
                     string why;
                     lock (errText) { why = errText.ToString().Trim(); }
                     if (why.Length > 300) { why = why.Substring(0, 300) + "…"; }
-                    error = "Unpacking the model failed (tar exit " + p.ExitCode + ")" + (why.Length > 0 ? ": " + why : ".");
+                    error = Localization.F("Unpacking the model failed (tar exit {0}).", p.ExitCode) + (why.Length > 0 ? " " + why : "");
+                    Logger.Warn("[Model] tar exit " + p.ExitCode + (why.Length > 0 ? ": " + why : ""));
                     return false;
                 }
             }
@@ -636,109 +770,7 @@ namespace AutoClicker.Utils
             catch { }
         }
 
-        /// <summary>
-        /// Fetches <paramref name="url"/> into <paramref name="tempPath"/>, resuming what an earlier attempt left there.
-        /// True when the whole file is in; false (with <paramref name="error"/>) when cancelled or cut short — the partial
-        /// file is kept for the next attempt. Network errors are thrown to the caller.
-        /// </summary>
-        private static bool Fetch(string url, string tempPath, Action<long, long> onProgress, Func<bool> isCancelled, out string error)
-        {
-            error = null;
-            {
-                ServicePointManager.Expect100Continue = false;
-
-                // RESUME an interrupted download instead of starting over.
-                //
-                // The speech models are large — the biggest is about 1.6 GB — and this
-                // used to open the .part file with FileMode.Create, which truncates. A
-                // dropped connection, a sleep, or a cancel at 95% therefore threw away
-                // everything and made the user pull the whole file again. Now the bytes
-                // already on disk are kept and the server is asked to continue from that
-                // offset with an HTTP Range request.
-                long already = 0;
-                try
-                {
-                    var part = new FileInfo(tempPath);
-                    if (part.Exists) { already = part.Length; }
-                }
-                catch { already = 0; }
-
-                var request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "GET";
-                request.UserAgent = "Tempo/" + (UpdateChecker.CurrentVersion?.ToString() ?? "1.0");
-                request.Timeout = 20000;
-                request.ReadWriteTimeout = 120000;
-                request.AllowAutoRedirect = true; // HuggingFace and GitHub both redirect to a CDN.
-                // A proxy set in Windows is used; automatic discovery (WPAD) on its own is not — it
-                // hung on networks without a proxy. "No proxy" outright meant a network whose only
-                // way out is a proxy could never download a model.
-                request.Proxy = SystemProxy.Get();
-                request.KeepAlive = false;
-                if (already > 0)
-                {
-                    try { request.AddRange(already); }
-                    catch { already = 0; }   // can't ask for a range — fall back to a full fetch
-                }
-
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (Stream source = response.GetResponseStream())
-                {
-                    // 206 means the server honoured the range and is sending the REST of
-                    // the file. Anything else (a 200, a CDN that ignores Range) means it
-                    // is sending the whole thing again, so the partial file must go or
-                    // the two would be spliced together into a corrupt model.
-                    bool resuming = already > 0 &&
-                                    response.StatusCode == HttpStatusCode.PartialContent;
-                    if (already > 0 && !resuming)
-                    {
-                        Logger.Info("[Model] server ignored the resume request — restarting the download.");
-                        already = 0;
-                    }
-                    else if (resuming)
-                    {
-                        Logger.Info("[Model] resuming from " + (already / 1048576) + " MB already on disk.");
-                    }
-
-                using (var dest = new FileStream(tempPath,
-                           resuming ? FileMode.Append : FileMode.Create,
-                           FileAccess.Write, FileShare.None))
-                {
-                    // ContentLength on a 206 is what REMAINS, so the real total is what
-                    // we already hold plus what is still coming.
-                    long total = response.ContentLength > 0
-                        ? response.ContentLength + already
-                        : response.ContentLength;
-                    var buffer = new byte[131072];
-                    long readTotal = already;
-                    int read;
-                    while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        if (isCancelled != null && isCancelled())
-                        {
-                            error = "The download was cancelled.";
-                            // KEEP the partial file. Cancelling used to delete it, so
-                            // changing your mind at 90% of a 1.6 GB model meant fetching
-                            // all of it again; now pressing Download continues from here.
-                            try { dest.Flush(); dest.Dispose(); } catch { }
-                            return false;
-                        }
-                        dest.Write(buffer, 0, read);
-                        readTotal += read;
-                        onProgress?.Invoke(readTotal, total);
-                    }
-
-                    if (total > 0 && readTotal < total)
-                    {
-                        error = "The download was interrupted — press Download again to carry on from here.";
-                        // Also kept, for the same reason: the next attempt resumes.
-                        try { dest.Flush(); dest.Dispose(); } catch { }
-                        return false;
-                    }
-                }
-                }
-                return true;
-            }
-        }
+        // (The fetch itself — resumed, retried, stall-limited and cancellable — is ModelFetch.Fetch since round 62.)
 
         private static void TryDelete(string path)
         {
@@ -794,8 +826,8 @@ namespace AutoClicker.Utils
                 get
                 {
                     return Bytes >= 1024L * 1024 * 1024
-                        ? (Bytes / (1024.0 * 1024 * 1024)).ToString("0.00") + " GB"
-                        : (Bytes / (1024.0 * 1024)).ToString("0") + " MB";
+                        ? (Bytes / (1024.0 * 1024 * 1024)).ToString("0.00", Localization.NumberCulture) + " GB"
+                        : (Bytes / (1024.0 * 1024)).ToString("0", Localization.NumberCulture) + " MB";
                 }
             }
 
@@ -1142,7 +1174,7 @@ namespace AutoClicker.Utils
             try
             {
                 var fi = new FileInfo(path);
-                return fi.Name + "  (" + (fi.Length / (1024 * 1024)).ToString("N0") + " MB)";
+                return fi.Name + "  (" + (fi.Length / (1024 * 1024)).ToString("N0", Localization.NumberCulture) + " MB)";
             }
             catch { return path ?? ""; }
         }

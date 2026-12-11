@@ -370,8 +370,13 @@ namespace AutoClicker.UI
                 var gb = GlyphBox(e.Item);
                 using (var glowPath = new GraphicsPath())
                 {
-                    int r = 14;
-                    glowPath.AddEllipse(gb.X + gb.Width / 2 - r, gb.Y + gb.Height / 2 - r, r * 2, r * 2);
+                    // 14 px round the brand mark, but only as far as the row goes: at 100 % the row is 22 px tall, and the
+                    // 28 px circle had its top and bottom cut off straight there (the slider's "point with square",
+                    // 2026-12-11). An ellipse inside the row, clear at its rim, fades out before either edge.
+                    float gcx = gb.X + gb.Width / 2f, gcy = gb.Y + gb.Height / 2f;
+                    float rx = Math.Min(14f, gcx + 0.5f);
+                    float ry = Math.Min(14f, Math.Min(gcy + 0.5f, e.Item.Height - 0.5f - gcy));
+                    glowPath.AddEllipse(gcx - rx, gcy - ry, rx * 2, ry * 2);
                     using (var glow = new PathGradientBrush(glowPath)
                     {
                         CenterColor = Color.FromArgb((int)(40 + 45 * breath), _theme.Accent),

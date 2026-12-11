@@ -42,8 +42,15 @@ namespace AutoClicker.Utils
         /// user's choice there: nothing is shown, and no balloon goes round it). False when it could not be sent, for
         /// the caller to show the balloon instead. Any thread.
         /// </summary>
-        public static bool Show(string title, string body, Action onClick)
+        public static bool Show(string title, string body, Action onClick) => Show(title, body, onClick, out _);
+
+        /// <summary>
+        /// As <see cref="Show(string, string, Action)"/>; <paramref name="turnedOffInWindows"/> says Windows has Tempo's
+        /// notifications switched off — taken, and not shown (round 57: the history files that as missed, and why).
+        /// </summary>
+        public static bool Show(string title, string body, Action onClick, out bool turnedOffInWindows)
         {
+            turnedOffInWindows = false;
             string appId = ShellLogo.ToastAppId;
             if (appId == null) { return false; }
             try
@@ -55,8 +62,10 @@ namespace AutoClicker.Utils
                     Tag = Tag(title, body),
                     Group = "tempo",
                     ExpirationTime = DateTimeOffset.Now.Add(KeepFor),
-                    ExpiresOnReboot = true,
                 };
+                // Windows 10 1903 and later (round 52): Tempo runs from 1809 (LTSC 2019), where setting it threw and every
+                // toast fell back to the tray balloon. Without it the toast still expires after KeepFor.
+                if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362)) { toast.ExpiresOnReboot = true; }
                 if (onClick != null)
                 {
                     toast.Activated += (s, e) =>
@@ -71,6 +80,7 @@ namespace AutoClicker.Utils
                 try { setting = notifier.Setting; } catch { }
                 if (setting != Windows.UI.Notifications.NotificationSetting.Enabled)
                 {
+                    turnedOffInWindows = true;
                     if (!_offNoted)
                     {
                         _offNoted = true;

@@ -56,6 +56,9 @@ namespace AutoClicker.Utils
             public string Sender = "";
             /// <summary>The toast's attribution line ("via SMS"), or "".</summary>
             public string Attribution = "";
+            /// <summary>A missed one the user has looked at since (the history window was open): no longer counted as
+            /// "missed" in the tray and on the Settings page (round 50). Column 12 on disk.</summary>
+            public bool Read;
             /// <summary>
             /// The notification's picture, small, for THIS SESSION only — never written to disk: a history
             /// file full of other apps' pictures (screenshots, people's photos) is not something to leave
@@ -125,6 +128,54 @@ namespace AutoClicker.Utils
                 }
                 return n;
             }
+        }
+
+        /// <summary>
+        /// The missed ones nobody has looked at yet (repeats included): what the tray's "N missed" and the Settings page's
+        /// "N you didn't see" count (round 50). They counted every missed notification in the whole history, so the alert
+        /// never went away after the history was read — only "Clear history" put it out.
+        /// </summary>
+        public static int UnreadMissedCount()
+        {
+            lock (Lock)
+            {
+                EnsureLoaded();
+                return UnreadMissedLocked();
+            }
+        }
+
+        private static int UnreadMissedLocked()
+        {
+            int n = 0;
+            foreach (Entry e in Items)
+            {
+                if (e.How == Outcome.Missed && !e.Read) { n += Math.Max(1, e.Count); }
+            }
+            return n;
+        }
+
+        /// <summary>
+        /// The user has the history in front of them: every missed one counts as read from now on (one that arrives again
+        /// later is unread again). Raises <see cref="Changed"/> only when something was unread, so a window that marks on
+        /// every reload doesn't call itself back.
+        /// </summary>
+        public static void MarkRead()
+        {
+            bool changed = false;
+            lock (Lock)
+            {
+                EnsureLoaded();
+                foreach (Entry e in Items)
+                {
+                    if (e.How == Outcome.Missed && !e.Read) { e.Read = true; changed = true; }
+                }
+                if (changed)
+                {
+                    try { WriteAll(); _dirty = false; }
+                    catch (Exception ex) { Logger.Swallow("NotificationHistory.MarkRead", ex); }
+                }
+            }
+            if (changed) { try { Changed?.Invoke(); } catch { } }
         }
 
         /// <summary>
@@ -224,6 +275,7 @@ namespace AutoClicker.Utils
                 {
                     counted.Count = Math.Max(1, counted.Count) + 1;
                     counted.LastUtc = now;
+                    counted.Read = false;   // missed again since it was read: news again
                     if (counted.Picture == null && thumb != null) { counted.Picture = thumb; thumb = null; }
                     _dirty = true;
                     ScheduleFlush();
@@ -424,6 +476,8 @@ namespace AutoClicker.Utils
                 LastUtc = last,
                 Sender = f.Length > 9 ? f[9] : "",
                 Attribution = f.Length > 10 ? f[10] : "",
+                // Column 12 (round 50): "1" once a missed one has been read.
+                Read = f.Length > 11 && f[11] == "1",
             };
         }
 
@@ -436,7 +490,8 @@ namespace AutoClicker.Utils
                    e.Kind + Sep + e.Reason + Sep +
                    Math.Max(1, e.Count).ToString(CultureInfo.InvariantCulture) + Sep +
                    last.ToString("o", CultureInfo.InvariantCulture) + Sep +
-                   (e.Sender ?? "") + Sep + (e.Attribution ?? "");
+                   (e.Sender ?? "") + Sep + (e.Attribution ?? "") + Sep +
+                   (e.Read ? "1" : "");
         }
 
         private static void AppendOne(Entry e)

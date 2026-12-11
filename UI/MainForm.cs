@@ -448,9 +448,18 @@ namespace AutoClicker.UI
                     // new page paints under the picture either way, and composited, its lists would paint black.
                     // After the picture is taken — what is on screen now is what it copies.
                     DropCompositingForSwitch();
-                    // Down again even if no SelectedIndexChanged follows: a posted call runs once this switch
-                    // has finished, and is a no-op when the switch has already taken it down.
-                    BeginInvoke((Action)(() => UncoverTabSwitch()));
+                    // The old page starts to leave at once, while the new one is made ready under it (round 59): the
+                    // click is answered by movement in the next frame, not after the page's work — up to a quarter of a
+                    // second on Settings. Not under the safety note, whose card and frost stand still over the pages.
+                    // Round 64: with the ring's colour, for a page that is late (SwitchCurtain: a first visit making its windows).
+                    if (_safetyNote == null) { _switchCurtain.BeginLeave(_switchDirection, _theme?.Background ?? _tabs.BackColor, this, _theme?.AccentText); }
+                    // Down again even if no SelectedIndexChanged follows: a posted call runs once this switch has
+                    // finished — and does nothing when the switch reached its page. It used to find the picture still up
+                    // (since 2026-11-08 the picture stays up until the transition starts, a loop turn later) and repainted
+                    // the whole tab area a second time on every switch, 8–68 ms before the page could start to move
+                    // (round 59, scratchpad/tabswitch59).
+                    int serial = _switchSerial;
+                    BeginInvoke((Action)(() => { if (_switchSerial == serial && _switchUncoveredSerial != serial) { UncoverTabSwitch(); } }));
                 }
                 else
                 {
@@ -762,6 +771,7 @@ namespace AutoClicker.UI
         private bool UncoverTabSwitch()
         {
             if (_switchCurtain == null || !_switchCurtain.IsUp) { return false; }
+            _switchUncoveredSerial = _switchSerial;
             try
             {
                 if (_tabs != null && !_tabs.IsDisposed && _tabs.IsHandleCreated)
@@ -805,6 +815,9 @@ namespace AutoClicker.UI
 
         /// <summary>Counts switches, so a transition posted for one that a newer switch replaced does nothing.</summary>
         private int _switchSerial;
+
+        /// <summary>The switch whose page has been painted under its picture (UncoverTabSwitch): its fallback call has nothing left to do.</summary>
+        private int _switchUncoveredSerial = -1;
 
         /// <summary>For Live debug: tab transitions played, and switches that cut straight to the page instead.</summary>
         private int _transitionsPlayed, _transitionsCut;
@@ -1749,9 +1762,10 @@ namespace AutoClicker.UI
                 OpenPath(path);
             };
 
-            _shotCard = _notifications.NotifyCard(app, "Screenshot copied to clipboard",
+            // Straight to NotifyCard, so not through TempoNotify's translation: translate here.
+            _shotCard = _notifications.NotifyCard(app, Localization.T("Screenshot copied to clipboard"),
                 (dim != null ? dim + " · " : "") +
-                (haveSource ? "Click to open in " + app : "Click to open the image"),
+                (haveSource ? Localization.F("Click to open in {0}", app) : Localization.T("Click to open the image")),
                 UI.ToastKind.Info, icon, thumb, open);
             _shotCardDim = dim;
             _shotCardPath = path;
@@ -1799,7 +1813,7 @@ namespace AutoClicker.UI
                 OpenPath(path);
             });
             card.UpdateSource(app, icon,
-                (_shotCardDim != null ? _shotCardDim + " · " : "") + "Click to open in " + app);
+                (_shotCardDim != null ? _shotCardDim + " · " : "") + Localization.F("Click to open in {0}", app));
             return true;
         }
 
@@ -2083,6 +2097,7 @@ namespace AutoClicker.UI
             // Where the wait before the window appears goes: logged when a return from the tray is slow.
             var clock = System.Diagnostics.Stopwatch.StartNew();
             long showMs = 0, foregroundMs = 0, repairMs = 0, paintMs = 0;
+            var doing = UiStallWatch.Doing(cameFromTray ? "bringing the window back from the tray" : "bringing the window to the front");
             try
             {
                 FormWindowState want = _preTrayState == FormWindowState.Maximized
@@ -2155,6 +2170,7 @@ namespace AutoClicker.UI
             catch (Exception ex) { Utils.Logger.Swallow("ShowFromTrayAndActivate", ex); }
             finally
             {
+                doing.Dispose();
                 if (cloakHere && !_awaitingFirstReveal) { RevealWithMotion(); }
                 long total = clock.ElapsedMilliseconds;
                 // Only an open that was felt: an ordinary one takes 150–235 ms on the user's PC (the cloaked
@@ -2873,6 +2889,8 @@ namespace AutoClicker.UI
             Logger.Initialize();
             // The animations' frame clock ticks on this thread (Motion.cs).
             Motion.Init();
+            // Before any tip is set: the window the tips of pages in windows of their own belong to (TipStyle, round 55).
+            TipStyle.MainWindow = this;
 
             // How a fault while closing, and the crash window's Quit, finish the close (Program.cs): through this
             // window's own close, never Application.Exit (see CloseForGood).
@@ -3259,7 +3277,13 @@ namespace AutoClicker.UI
                     try
                     {
                         if (!IsHandleCreated || IsDisposed) { return; }
-                        BeginInvoke((Action)RefreshDeviceCombos);
+                        BeginInvoke((Action)(() =>
+                        {
+                            RefreshDeviceCombos();
+                            // A device plugged in or back — a picked one, or any at all after a start that found none —
+                            // is heard without the user switching captions off and on (round 47).
+                            ReconnectCaptionAudio("the list of sound devices changed");
+                        }));
                     }
                     catch { }
                 };
@@ -3311,13 +3335,12 @@ namespace AutoClicker.UI
 
                             // And if Tempo's caption engine is supposed to be running
                             // but died (started with no device, or lost it for good),
-                            // bring it back without the user toggling captions.
-                            if (_captionsActive && !_captionFellBackToWindows &&
-                                _settings != null && _settings.CaptionSource != 0 &&
-                                _captionTranscriber != null && !_captionTranscriber.IsRunning)
+                            // bring it back without the user toggling captions — once the
+                            // devices have settled, not sooner than a failed try earned, and
+                            // only for a problem a speaker can fix (round 53: RetryCaptionsSoon).
+                            if (CaptionsWantRetry(_captionTranscriber))
                             {
-                                Utils.Logger.Info("[Captions] speaker appeared (" + name + ") - restarting engine.");
-                                StartTempoCaptions();
+                                RetryCaptionsSoon("speaker " + name);
                             }
                             // The engine is still "running" but its capture died for good
                             // (unplugged with no device, or the reopen budget ran out) —
@@ -3332,6 +3355,8 @@ namespace AutoClicker.UI
                                 try { _captionTranscriber.FollowDefaultDevice(); } catch { }
                                 try { _voiceProfiler?.FollowDefaultDevice(); } catch { }
                             }
+                            // A try loading the model right now: should it fail, this change gets one of its own.
+                            NoteDeviceChangeDuringRetry("speaker " + name);
                         }));
                     }
                     catch { }
@@ -3345,6 +3370,8 @@ namespace AutoClicker.UI
                         {
                             UpdateAudioDeviceStatusLabel();
                             MaybeOfferMicrophone(micName);
+                            // Captions on the microphone and the own-voice filter follow it too (round 47).
+                            FollowMicrophoneForCaptions(micName);
                         }));
                     }
                     catch { }
@@ -3602,7 +3629,16 @@ namespace AutoClicker.UI
             _micOfferArmed = false;
             Utils.Logger.Info("[Audio] microphone connected (" + micName + ") with no speaker present — asking the user.");
 
-            DialogResult r = MessageBox.Show(this,
+            // Not as a box over another app (round 57): a headset plugged in mid-game put the question in front of the game and
+            // took its focus — or, Tempo in the tray, left it unseen. Asked in a notification then, which switches when clicked.
+            if (Form.ActiveForm == null)
+            {
+                TempoNotify(12000, "Tempo — " + Localization.T("microphone detected"),
+                    Localization.F("This PC has no speaker, so captions can't hear system audio. Click to caption {0} instead.", micName),
+                    ToolTipIcon.Info, always: true, onClick: () => UseMicrophoneForCaptions(micName));
+                return;
+            }
+            DialogResult r = MessageBox.Show(Form.ActiveForm ?? (IWin32Window)this,
                 Localization.T("A microphone was just connected:") + "\n\n    🎙 " + micName + "\n\n" +
                 Localization.T("This PC has no speaker, so Tempo's captions can't hear system audio right now. " +
                                "Use this microphone for captions instead?"),
@@ -3613,11 +3649,22 @@ namespace AutoClicker.UI
                 Utils.Logger.Info("[Audio] user declined the connected microphone.");
                 return;
             }
+            UseMicrophoneForCaptions(micName);
+        }
 
+        /// <summary>
+        /// The answer to the microphone question: captions hear that microphone — the running session at once, a later one
+        /// from its start. Captions may have been switched off, or Live Captions turned off, while the question was up: then
+        /// the choice is kept and nothing starts (round 57: the engine started anyway, with captions off).
+        /// </summary>
+        private void UseMicrophoneForCaptions(string micName)
+        {
+            if (_settings == null) { return; }
             _settings.CaptionCaptureMode = 2;           // Microphone
             SyncCaptureModeCombo();
             try { Persistence.SettingsManager.Save(_settings); } catch { }
             Utils.Logger.Info("[Captions] user accepted the connected microphone (" + micName + ").");
+            if (!_captionsActive || CaptionsOff) { return; }
             StopTempoCaptions();
             StartTempoCaptions();
         }
@@ -3643,7 +3690,15 @@ namespace AutoClicker.UI
             _speakerOfferArmed = false;
             Utils.Logger.Info("[Audio] speaker connected (" + name + ") while captions use the mic — asking the user.");
 
-            DialogResult r = MessageBox.Show(this,
+            // As the microphone question (MaybeOfferMicrophone): never a box over another app — a notification then.
+            if (Form.ActiveForm == null)
+            {
+                TempoNotify(12000, "Tempo — " + Localization.T("speaker detected"),
+                    Localization.F("Captions are using the microphone. Click to caption the sound playing on {0} instead.", name),
+                    ToolTipIcon.Info, always: true, onClick: () => UseSpeakerForCaptions(name));
+                return;
+            }
+            DialogResult r = MessageBox.Show(Form.ActiveForm ?? (IWin32Window)this,
                 Localization.T("A speaker was just connected:") + "\n\n    🔊 " + name + "\n\n" +
                 Localization.T("Captions are currently using the microphone. Switch to system audio, " +
                                "so videos and games get captioned directly?"),
@@ -3654,11 +3709,18 @@ namespace AutoClicker.UI
                 Utils.Logger.Info("[Audio] user declined switching to the connected speaker.");
                 return;
             }
+            UseSpeakerForCaptions(name);
+        }
 
+        /// <summary>The answer to the speaker question: captions hear the PC's sound again (as UseMicrophoneForCaptions).</summary>
+        private void UseSpeakerForCaptions(string name)
+        {
+            if (_settings == null) { return; }
             _settings.CaptionCaptureMode = 0;           // Auto (prefers system audio)
             SyncCaptureModeCombo();
             try { Persistence.SettingsManager.Save(_settings); } catch { }
             Utils.Logger.Info("[Captions] user accepted the connected speaker (" + name + ").");
+            if (!_captionsActive || CaptionsOff) { return; }
             StopTempoCaptions();
             StartTempoCaptions();
         }
@@ -3780,6 +3842,16 @@ namespace AutoClicker.UI
                     }
                 }
 
+                // Round 64: Windows refusing Tempo's clicks and key presses (the clicker's or a macro's) in the last 10 minutes — an app
+                // in front running as administrator, or the secure desktop. Nothing else says why a run "did nothing".
+                long refusedAt = AutoClicker.Engine.InputSimulator.LastRefusedTick;
+                if (refusedAt != 0 && Environment.TickCount64 - refusedAt < 600000)
+                {
+                    issues.Add("⚠ Windows refused " + AutoClicker.Engine.InputSimulator.RefusedCount + " of Tempo's inputs this session, the last "
+                               + FormatAgo((Environment.TickCount64 - refusedAt) / 1000.0) + " ago — the app in front may run as administrator "
+                               + "(run Tempo as administrator too), or a Windows prompt or the lock screen was up.");
+                }
+
                 // The screen's compositor not answering (FramePacer), animations resting on a PC that can't keep up, the
                 // window put up by its watchdog: the three signs behind "it froze" and "it didn't pop up" (2026-11-14).
                 double dwmStuck = FramePacer.StuckMs;
@@ -3797,6 +3869,13 @@ namespace AutoClicker.UI
                 {
                     issues.Add("⚠ The window's way-in animation stalled " + _revealWatchdogTrips + " time(s) this session; the watchdog "
                                + "put the window on screen without it.");
+                }
+                // Round 62: a hold of a second or more in the last ten minutes, and what the window was doing (UiStallWatch).
+                long held = UiStallWatch.WorstSince(10, out string heldBy);
+                if (held >= 1000)
+                {
+                    issues.Add("⚠ The window was held " + (held / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                               + " s in the last 10 min — " + (heldBy ?? "something Tempo doesn't name") + " (see Responsiveness).");
                 }
 
                 // Started from inside another program's process group: Windows closes Tempo with it (an update of that
@@ -4231,6 +4310,21 @@ namespace AutoClicker.UI
                     }
                 }
                 sb.AppendLine();
+                // On but not running: why, and where the tries after a change of sound devices stand (round 53).
+                try { AppendCaptionProblemStats(sb); }
+                catch (Exception cex) { sb.Append("  Caption problem: (probe error: ").Append(cex.Message).Append(')').AppendLine(); }
+                // Round 62: a model being fetched (speech, face, voice — ModelFetch), how far and how fast, and how the last one ended.
+                try
+                {
+                    string fetching = Utils.ModelFetch.Describe();
+                    string lastFetch = Utils.ModelFetch.LastOutcome;
+                    if (fetching != null || lastFetch != null)
+                    {
+                        sb.Append("  Model download: ").Append(fetching ?? "none running")
+                          .Append(lastFetch != null ? " · last: " + lastFetch : "").AppendLine();
+                    }
+                }
+                catch (Exception mex) { Logger.Swallow("Debug/model download", mex); }
 
                 // Self-click guard: how many of Tempo's own clicks were stopped from
                 // operating Tempo's own UI. A non-zero count means a run was clicking
@@ -4723,6 +4817,21 @@ namespace AutoClicker.UI
                         string paused = _secondCursor.SpamPausedReason;
                         sb.Append(paused.Length > 0 ? " · SPAM PAUSED — " + paused : " · SPAM-CLICKING")
                           .Append(" · ").Append(_secondCursor.SpamClickCount).Append(" click(s) so far");
+                        // Round 65: the pace it really keeps, against the one set ("my spam is slow" had no number).
+                        if (_spamStartedTick > 0)
+                        {
+                            double secs = (Environment.TickCount64 - _spamStartedTick) / 1000.0;
+                            if (secs >= 1)
+                            {
+                                double rate = _secondCursor.SpamClickCount / secs;
+                                int set = _settings != null ? Math.Max(1, _settings.SecondCursorSpamCps) : 0;
+                                sb.Append(" · ").Append(rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+                                  .Append(" CPS over ").Append(secs.ToString("0", System.Globalization.CultureInfo.InvariantCulture))
+                                  .Append(" s (set ").Append(set).Append(" CPS");
+                                if (paused.Length == 0 && set > 0 && secs >= 5 && rate < set * 0.8) { sb.Append(" — ⚠ slower than set; time held back counts"); }
+                                sb.Append(')');
+                            }
+                        }
                     }
                     else
                     {
@@ -4839,6 +4948,31 @@ namespace AutoClicker.UI
                 sb.Append("  · sleep-in-tray ")
                   .Append(_settings != null && _settings.TraySleepEnabled ? "on" : "off")
                   .AppendLine();
+                // Round 65: did a press reach Tempo at all, and which? ("my hotkey does nothing" starts here.) And the keys a
+                // turned-off feature let go of, which never will.
+                try
+                {
+                    sb.Append("    presses: ");
+                    if (_hotkeyPresses == 0 || !_lastHotkeyAction.HasValue) { sb.Append("none has reached Tempo this session"); }
+                    else
+                    {
+                        HotkeyDefinition key = _settings?.HotkeyFor(_lastHotkeyAction.Value);
+                        // English, as all of Live debug (the label as the metadata table has it).
+                        sb.Append(_hotkeyPresses).Append(" this session · the last: ")
+                          .Append(HotkeyActions.Get(_lastHotkeyAction.Value)?.Label ?? _lastHotkeyAction.Value.ToString())
+                          .Append(key != null && key.IsValid ? " (" + key.ToDisplayString() + ")" : "")
+                          .Append(", ").Append(AgoText(TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastHotkeyTick)));
+                    }
+                    var letGo = new System.Collections.Generic.List<string>();
+                    foreach (TempoFeature f in AllFeatures)
+                    {
+                        string keys = FeatureOff(f) ? FeatureKeysText(f) : null;
+                        if (keys != null) { letGo.Add(FeatureEnglishName(f) + " (" + keys + ")"); }
+                    }
+                    if (letGo.Count > 0) { sb.Append(" · let go by turned-off features: ").Append(string.Join(", ", letGo)); }
+                    sb.AppendLine();
+                }
+                catch { sb.AppendLine(); }
 
                 // What the low-level hooks cost against the deadline Windows drops them for.
                 // Nothing reports a dropped hook — the handle stays valid and the keys simply
@@ -4859,6 +4993,10 @@ namespace AutoClicker.UI
                     sb.Append(" · ").Append(_shortcutGuard.HeldBackCount).Append(" held back this session");
                 }
                 sb.AppendLine();
+
+                // Settings › Disable features: what is off, what asked to start anyway, and whether being off holds (round 57).
+                try { AppendFeatureStats(sb); }
+                catch (Exception fex) { sb.Append("Features: (probe error: ").Append(fex.Message).Append(')').AppendLine(); }
 
                 // Notifications: style, geometry, live card counts, and the mirror's full
                 // state — enough to spot a silent problem (mirror denied, cards piling up
@@ -4901,9 +5039,32 @@ namespace AutoClicker.UI
                                 sb.Append(" · ").Append(_notifications.DroppedFromQueueCount)
                                   .Append(" dropped from the queue");
                             }
-                            if (Utils.GamePresence.ShouldHoldNotifications(out string holdNow))
+                            // Round 50: cards a full-screen app came up over, and the "while you were away" cards.
+                            if (_notifications.ClearedForFullscreen > 0)
+                            {
+                                sb.Append(" · ").Append(_notifications.ClearedForFullscreen).Append(" cleared for a full-screen app");
+                            }
+                            if (_notifications.SummariesShown > 0)
+                            {
+                                sb.Append(" · ").Append(_notifications.SummariesShown).Append(" \"while you were away\" card(s)");
+                            }
+                            if (_sessionLocked)
+                            {
+                                sb.Append(" · ⏸ Windows is locked — cards wait, new ones go to the history");
+                            }
+                            else if (Utils.GamePresence.ShouldHoldNotifications(out string holdNow))
                             {
                                 sb.Append(" · ⏸ NOT showing cards right now — ").Append(holdNow);
+                            }
+                        }
+                        // Round 57: Tempo's own notifications through Windows (its cards off) — in the history now, and how
+                        // many Windows held back as they came.
+                        if (!_settings.CustomNotifications && _windowsNoticesFiled > 0)
+                        {
+                            sb.Append(" · through Windows: ").Append(_windowsNoticesFiled).Append(" filed in the history");
+                            if (_windowsNoticesHeld > 0)
+                            {
+                                sb.Append(", ").Append(_windowsNoticesHeld).Append(" held back by Windows (last: ").Append(_windowsHeldLastReason).Append(')');
                             }
                         }
                         // A muted app looks exactly like a broken mirror from the outside,
@@ -5038,8 +5199,22 @@ namespace AutoClicker.UI
                       .Append(" · client ").Append(ClientSize.Width).Append('×').Append(ClientSize.Height)
                       .Append(" · work area ").Append(wa.Width).Append('×').Append(wa.Height)
                       .Append(" · ").Append(DeviceDpi).Append(" dpi")
-                      .Append(oversize ? "  ⚠ BIGGER THAN THE WORK AREA — bottom is under the taskbar" : "")
-                      .AppendLine();
+                      .Append(oversize ? "  ⚠ BIGGER THAN THE WORK AREA — bottom is under the taskbar" : "");
+                    // Round 65: Tempo is drawn for the scale Windows had when the user signed in (it is system-DPI-aware). On a
+                    // screen set to another scale — a second monitor, or the scale changed since sign-in — Windows stretches
+                    // the whole window as a picture: soft text, slightly off sizes, nothing Tempo's own layout checks can see.
+                    int screenDpi = ScreenDpiOfWindow();
+                    if (screenDpi > 0 && screenDpi != DeviceDpi)
+                    {
+                        sb.Append(" · this screen is ").Append(screenDpi).Append(" dpi (")
+                          .Append(screenDpi * 100 / 96).Append(" %): Windows stretches Tempo here, so its text looks soft — Tempo is drawn for ")
+                          .Append(DeviceDpi * 100 / 96).Append(" %, the scale at sign-in (sign out and in after changing it)");
+                    }
+                    sb.AppendLine();
+                    // Round 65: how the status bar fitted its width — what made room, what is set aside (it changes with
+                    // every resize across a step, and "the bar cuts my figures" had no answer but a screenshot).
+                    try { AppendStatusBarStats(sb); }
+                    catch (Exception sbx) { sb.Append("  Status bar: (probe error: ").Append(sbx.Message).Append(')').AppendLine(); }
 
                     sb.Append("  full screen: ").Append(_isFullScreen ? "ON" : "off")
                       .Append(" · border ").Append(FormBorderStyle);
@@ -5403,13 +5578,64 @@ namespace AutoClicker.UI
                 // difference between ~1% of a core and a whole core.
                 if (_tabSwitchCount > 0)
                 {
+                    // Round 64: "click to page" is the whole switch, as the user feels it — the windows a first visit makes are made
+                    // before the switch's own handler (the "last/avg/worst" figures) starts its clock.
                     sb.Append("Tab switch: last ").Append(_lastTabSwitchMs.ToString("0.0"))
                       .Append(" ms · avg ").Append((_totalTabSwitchMs / _tabSwitchCount).ToString("0.0"))
                       .Append(" ms · worst ").Append(_worstTabSwitchMs.ToString("0.0"))
                       .Append(" ms over ").Append(_tabSwitchCount).Append(" switch(es)")
-                      .Append(_worstTabSwitchMs > 100 ? "  ⚠ a switch over ~100 ms is felt" : "")
+                      .Append(" · click to page: last ").Append(_lastSwitchWholeMs.ToString("0"))
+                      .Append(" ms, worst ").Append(_worstSwitchWholeMs.ToString("0")).Append(" ms")
+                      .Append(_worstSwitchWholePage != null ? " (" + _worstSwitchWholePage + ")" : "")
+                      .Append(Math.Max(_worstTabSwitchMs, _worstSwitchWholeMs) > 100 ? "  ⚠ a switch over ~100 ms is felt" : "")
+                      .AppendLine();
+                    sb.Append("  First visits that made the page's windows in the click: ")
+                      .Append(_firstVisitsMade == 0 ? "none so far — every page opened was ready"
+                              : _firstVisitsMade + " · " + string.Join("; ", _firstVisitsInClick))
                       .AppendLine();
                 }
+                // Round 61: the pages made ahead of their first visit — how far, and how it kept out of the user's way.
+                if (_pageWarmStarted && _pageWarmOrder != null && _pageWarmDone && _pageWarmMade == 0 && _trayPrepAllMade)
+                {
+                    // Round 64: nothing was left for after the first show.
+                    sb.Append("Pages made ahead: done · every page was made in the tray, before the window was first opened").AppendLine();
+                }
+                else if (_pageWarmStarted && _pageWarmOrder != null)
+                {
+                    sb.Append("Pages made ahead: ").Append(_pageWarmDone ? "done" : "under way").Append(" · ").Append(_pageWarmMade)
+                      .Append(" windows in ").Append(_pageWarmBusy.ElapsedMilliseconds).Append(" ms").Append(PageWarmDetail());
+                    if (!_pageWarmDone && _pageWarmLastWait != null) { sb.Append(" · last held back: ").Append(_pageWarmLastWait); }
+                    if (_pageWarmWorstMs > 30) { sb.Append("  ⚠ a slice over 30 ms is felt"); }
+                    sb.AppendLine();
+                }
+                // Round 62: after a start in the tray, the start page's windows made there ahead of the first open — and round 64,
+                // every other page's after it.
+                if (_trayPrepOutcome != null || _trayPrepTimer != null)
+                {
+                    sb.Append("  Start page made in the tray: ")
+                      .Append(_trayPrepOutcome ?? (_trayPrepMade > 0 ? "under way (" + _trayPrepMade + " windows)" : "waiting for the start-up rush to pass"))
+                      .AppendLine();
+                    if (_trayPrepStartPageDone)
+                    {
+                        string pagesNow = _trayPrepPagesOutcome;
+                        if (pagesNow == null && _trayPrepPages != null)
+                        {
+                            TabPage making = _trayPrepPageAt > 0 && _trayPrepPageAt <= _trayPrepPages.Count ? _trayPrepPages[_trayPrepPageAt - 1] : null;
+                            pagesNow = "under way · " + _trayPrepPagesReady + " of " + _trayPrepPages.Count + " page(s) ready, " + _trayPrepPagesMade
+                                       + " windows in " + _trayPrepPagesBusy.ElapsedMilliseconds + " ms"
+                                       + (making != null ? " · on " + making.Name : "")
+                                       + " · waited for a pause in input " + _trayPrepPagesWaits + " time(s)";
+                        }
+                        sb.Append("  Other pages made in the tray: ").Append(pagesNow ?? "next, in the first pause of input").AppendLine();
+                    }
+                }
+                // Round 62: how quickly the window answers, and the holds felt as lag — with what it was doing at the time.
+                try
+                {
+                    sb.Append("Responsiveness: ").Append(UiStallWatch.Describe(out string recentHolds)).AppendLine();
+                    if (recentHolds != null) { sb.Append("  Last holds: ").Append(recentHolds).AppendLine(); }
+                }
+                catch (Exception rex) { Logger.Swallow("Debug/responsiveness", rex); }
 
                 // The animations (UI/Motion.cs): whether Windows lets them play, whether the frame clock is ticking (it
                 // should be parked whenever nothing moves — a ring spinning for minutes is a check that never ended), and
@@ -5424,6 +5650,22 @@ namespace AutoClicker.UI
                       .Append(" · tab transitions ").Append(_transitionsPlayed).Append(" played");
                     if (_transitionsCut > 0) { sb.Append(", ").Append(_transitionsCut).Append(" cut straight to the page"); }
                     sb.AppendLine();
+                    // Round 59: the tab switch's frames are drawn on a thread of their own (SwitchCurtain), so the frame clock
+                    // above no longer counts them. How the last switch went: how soon the page moved, when the new page was
+                    // ready, its frames, and the longest wait between two of them (over two refreshes of the screen is a hitch).
+                    if (SwitchCurtain.LastSwitch != null)
+                    {
+                        sb.Append("  Last tab switch: ").Append(SwitchCurtain.LastSwitch).Append(" · ")
+                          .Append(SwitchCurtain.FramesDrawn).Append(" frame(s) drawn off the UI thread in all");
+                        // Round 64: switches whose page was late (the old page kept fading), and those late enough for the ring.
+                        if (SwitchCurtain.Waits > 0)
+                        {
+                            sb.Append(" · ").Append(SwitchCurtain.Waits).Append(" page(s) came late, the ring shown for ").Append(SwitchCurtain.RingsShown);
+                        }
+                        // Frames Windows would not take never reach the screen (round 59 lost every one, unseen, that way).
+                        if (SwitchCurtain.FramesRefused > 0) { sb.Append(", ⚠ ").Append(SwitchCurtain.FramesRefused).Append(" refused by Windows"); }
+                        sb.AppendLine();
+                    }
                     if (WindowMotion.LastWayIn != null) { sb.Append("  Way in: ").Append(WindowMotion.LastWayIn).AppendLine(); }
                     // Show/Hide advanced settings (FoldChange): how many unrolled or rolled up, and how the last one went.
                     if (LastFoldPlay != null)
@@ -5451,8 +5693,25 @@ namespace AutoClicker.UI
                     sb.AppendLine();
                     string scroll = BackdropTabPage.LastScrollSummary();
                     sb.Append("Scrolling: ").Append(scroll ?? "no page scrolled yet").AppendLine();
+                    // Tempo's own scroll bars (UI/ScrollSkin.cs) and the audit that keeps each where Windows' bar is, in the main
+                    // window and in Live debug (round 56, "fix scrollbar for live debug"): how many, and what was put right.
+                    ScrollSkins.Count(out int barSkins, out int barsShown);
+                    sb.Append("  Scroll bars: ").Append(barSkins).Append(" control(s) with Tempo's bars, ").Append(barsShown).Append(" on show");
+                    if (ScrollSkins.AuditRepairs == 0) { sb.Append(" · the audit has put none right this session"); }
+                    else
+                    {
+                        sb.Append(" · ⚠ the audit put ").Append(ScrollSkins.AuditRepairs).Append(" right this session, the last ")
+                          .Append(AgoText(TimeSpan.FromMilliseconds(Environment.TickCount64 - ScrollSkins.LastAuditTick)))
+                          .Append(": ").Append(ScrollSkins.LastAuditFinding);
+                    }
+                    sb.AppendLine();
                 }
                 catch (Exception aex) { sb.Append("Animations: (probe error: ").Append(aex.Message).Append(')').AppendLine(); }
+
+                // The tips (UI/TipStyle.cs), after three rounds of "tooltips don't show" (53–55): whether every component belongs
+                // to a window and shows whatever window is active, and which controls still wait for one.
+                try { sb.Append("Tooltips: ").Append(TipStyle.Describe()).AppendLine(); }
+                catch (Exception tex) { sb.Append("Tooltips: (probe error: ").Append(tex.Message).Append(')').AppendLine(); }
 
                 // The startup safety note, now a card on the window (SafetyNoteCard): shown, held (and why), or closed.
                 sb.Append("Safety note: ").Append(_safetyNote != null && !_safetyNote.IsDisposed
@@ -5841,6 +6100,11 @@ namespace AutoClicker.UI
                 }
             }
             catch (Exception ex) { sb.Append("Multi-point: (probe error: ").Append(ex.Message).Append(')').AppendLine(); }
+
+            // Round 64: macros — the library, the quick-play keys, the playback (how it ended, how late its steps came, input Windows
+            // refused) and the recorder. There was no macro section at all.
+            try { if (_macros != null) { AppendMacroStats(sb); } }
+            catch (Exception ex) { sb.Append("Macros: (probe error: ").Append(ex.Message).Append(')').AppendLine(); }
 
             // The local account API: said only when it is wanted or running.
             try
@@ -6559,6 +6823,24 @@ namespace AutoClicker.UI
             // underneath (CoverTabSwitch), with a wallpaper or without.
             _tabs.Selecting += (s, e) =>
             {
+                // Round 62: a hold from here to the end of SelectedIndexChanged is the switch's — the page's windows made on a
+                // first visit, its layout and paint — and UiStallWatch names it so. Round 64: a first visit says so, with how many
+                // windows it has to make ("opening the settings page for the first time (making its 122 windows)"), and the
+                // switch is timed from here — the windows are made before SelectedIndexChanged, outside its own clock.
+                try
+                {
+                    // Counted again at the end of the switch: the difference is what the switch made (a page's hidden controls —
+                    // a folded section — get no window from a visit, so "not made" alone would call every visit a first one).
+                    _switchUnmade = CountUnmadeWindows(e.TabPage);
+                    _switchClickTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                    _switchTarget = e.TabPage;
+                    // A page whose own window was never made: nothing of it was made ahead — its windows are made in this click.
+                    _switchMark = e.TabPage == null ? "switching pages"
+                        : !e.TabPage.IsHandleCreated ? "opening the " + e.TabPage.Name + " page for the first time (its windows are made now)"
+                        : "opening the " + e.TabPage.Name + " page";
+                    UiStallWatch.Mark(_switchMark);
+                }
+                catch { }
                 CoverTabSwitch(e.TabPageIndex);
                 // The rail answers at once: its highlight moves before any page work starts, so
                 // a click on a tab is never met by nothing while the page is being made ready.
@@ -6792,15 +7074,109 @@ namespace AutoClicker.UI
             return sb.ToString();
         }
 
+        /// <summary>The page switch under way, as UiStallWatch names it (round 62); null between switches.</summary>
+        private string _switchMark;
+
+        /// <summary>
+        /// What the window is in, for UiStallWatch (round 62; read off its thread): a move or a resize runs Windows' own loop,
+        /// whose messages no filter of Tempo's sees, so a hold there would otherwise go unnamed.
+        /// </summary>
+        private string StallContext()
+        {
+            if (_inMoveLoop) { return "the window being moved or sized (its layout at each step)"; }
+            if (_awaitingFirstReveal) { return "the window coming up for the first time"; }
+            return null;
+        }
+
         private void RecordTabSwitchCost(double ms)
         {
             _lastTabSwitchMs = ms;
+            if (_switchMark != null) { UiStallWatch.Unmark(_switchMark); _switchMark = null; }
             if (ms > _worstTabSwitchMs) { _worstTabSwitchMs = ms; }
             _tabSwitchCount++;
             _totalTabSwitchMs += ms;
 
             // The per-phase breakdown is logged by the switch handler itself when a
             // switch runs long; no second line needed here.
+
+            // Round 64: the whole switch, from the click (Selecting) to the page — its windows made on a first visit included,
+            // which happen before this handler's own clock starts — and the first visits that had to make windows.
+            try
+            {
+                TabPage page = _tabs?.SelectedTab;
+                if (_switchClickTicks != 0 && page != null && ReferenceEquals(page, _switchTarget))
+                {
+                    double whole = WarmElapsedMs(_switchClickTicks);
+                    _lastSwitchWholeMs = whole;
+                    if (whole > _worstSwitchWholeMs) { _worstSwitchWholeMs = whole; _worstSwitchWholePage = page.Name; }
+                    // What this switch made: the page's windows not made before it, less those still not made (hidden ones).
+                    int madeInClick = Math.Max(0, _switchUnmade - CountUnmadeWindows(page));
+                    if (madeInClick > 0)
+                    {
+                        _firstVisitsMade++;
+                        string entry = page.Name + " " + whole.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " ms ("
+                                       + madeInClick + " windows, " + DateTime.Now.ToString("HH:mm:ss") + ")";
+                        _firstVisitsInClick.Add(entry);
+                        if (_firstVisitsInClick.Count > 9) { _firstVisitsInClick.RemoveAt(0); }
+                        string line = "[perf] first visit to the " + page.Name + " page: " + madeInClick + " of its windows were made in the click — "
+                                      + whole.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " ms from the click to the page; "
+                                      + PagesAheadState() + ".";
+                        if (whole >= 150) { Logger.Info(line); } else { Logger.Debug(line); }
+                    }
+                }
+            }
+            catch (Exception ex) { Logger.Swallow("RecordTabSwitchCost/whole", ex); }
+            _switchClickTicks = 0;
+            _switchTarget = null;
+            _switchUnmade = 0;
+        }
+
+        // Round 64: the switch timed from the click, and the first visits that had to make the page's windows in it.
+        private long _switchClickTicks;
+        private TabPage _switchTarget;
+        private int _switchUnmade;
+        private double _lastSwitchWholeMs, _worstSwitchWholeMs;
+        private string _worstSwitchWholePage;
+        private int _firstVisitsMade;
+        private readonly System.Collections.Generic.List<string> _firstVisitsInClick = new System.Collections.Generic.List<string>();
+
+        /// <summary>How many of <paramref name="page"/>'s windows (its own included) are not made yet — what its first visit makes in
+        /// the click. A walk over its controls, no window asked anything.</summary>
+        private static int CountUnmadeWindows(Control page)
+        {
+            if (page == null || page.IsDisposed) { return 0; }
+            int n = 0;
+            var queue = new System.Collections.Generic.Queue<Control>();
+            queue.Enqueue(page);
+            while (queue.Count > 0)
+            {
+                Control c = queue.Dequeue();
+                if (c == null || c.IsDisposed) { continue; }
+                if (!c.IsHandleCreated) { n++; }
+                foreach (Control child in c.Controls) { queue.Enqueue(child); }
+            }
+            return n;
+        }
+
+        /// <summary>Where the pages made ahead had got to, for a first visit's log line (round 64).</summary>
+        private string PagesAheadState()
+        {
+            if (_trayPrepPagesOutcome != null && !_trayPrepAllMade) { return "made in the tray: " + _trayPrepPagesOutcome; }
+            if (!_pageWarmStarted) { return "the pages are made ahead only once the window has been on screen a moment"; }
+            if (_pageWarmDone) { return "the pages made ahead were done (this page had windows added since)"; }
+            int done = 0, all = 0;
+            if (_pageWarmOrder != null)
+            {
+                foreach (TabPage p in _pageWarmOrder)
+                {
+                    all++;
+                    System.Collections.Generic.Queue<Control> q;
+                    if (_pageWarmQueues.TryGetValue(p, out q) && q.Count == 0 && !_pageWarmSlow.Exists(x => x.Key == p)) { done++; }
+                }
+            }
+            return "the pages made ahead were still under way (" + done + " of " + all + " pages done, "
+                   + (_pageWarmWall.ElapsedMilliseconds / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                   + " s after they started" + (_pageWarmLastWait != null ? "; last held back: " + _pageWarmLastWait : "") + ")";
         }
 
         // ── First visits as quick as the rest ────────────────────────────────────────────────────────
@@ -6811,11 +7187,338 @@ namespace AutoClicker.UI
         // a few milliseconds at a time between the user's own messages, leaves every first visit as quick as
         // a second one. Not during start-up, which was made fast by NOT making them, and not while Tempo sits
         // in the tray: the work waits until the window is first on screen.
-        private System.Collections.Generic.Queue<Control> _pageWarmQueue;
+        //
+        // Round 61 (2026-12-06, the user: "improve redraw and pre redraw to run smooth app"). Measured with r61draw (a real
+        // window on a desktop of its own): 607 windows, ~0.9 s of work here — 2.6 s on the user's own screen that evening,
+        // while they were dragging the window. A slice ran 8 ms and THEN finished the window it had started: a combo box of
+        // 38 items takes 19 ms to make, a list view 18, so the window stopped answering for up to 22 ms at a time (here;
+        // about 2.5× that on their screen), for seconds, whatever the user was doing. And every page at once, breadth-first:
+        // no page was done until the very end, so a click in those seconds still paid for its whole page (Settings: 447 ms
+        // here, against 71 once made). Now:
+        //  - a slice is 4 ms while the user is at the window (12 ms while they are elsewhere: nothing of Tempo's is in use),
+        //    and a window that would not fit in what is left of it — its kind's cost is learnt as it goes, seeded for combo
+        //    and list boxes — waits for a fresh slice: a slow window runs alone;
+        //  - nothing is made while input waits in the queue, within 150 ms of input while the user is at the window, while
+        //    it is dragged or sized, while a switch, a fade or any other animation plays, or while a mouse button is held;
+        //  - page by page in the sidebar's order, so each page is done whole and early; and the page whose sidebar row the
+        //    pointer comes to (or the keyboard focus) goes first — its click is coming.
+        private System.Collections.Generic.List<TabPage> _pageWarmOrder;
+        private readonly System.Collections.Generic.Dictionary<TabPage, System.Collections.Generic.Queue<Control>> _pageWarmQueues =
+            new System.Collections.Generic.Dictionary<TabPage, System.Collections.Generic.Queue<Control>>();
+        /// <summary>The page whose sidebar row the pointer (or the focus) came to: made first.</summary>
+        private TabPage _pageWarmFirst;
         private System.Windows.Forms.Timer _pageWarmTimer;
         private bool _pageWarmStarted;
+        private bool _pageWarmDone;
         private int _pageWarmMade;
+        private int _pageWarmSlices, _pageWarmWaits, _pageWarmFirstPicks;
+        /// <summary>The longest one slice kept the window from answering (ms).</summary>
+        private double _pageWarmWorstMs;
+        /// <summary>Why the last look made nothing, in English (Live debug).</summary>
+        private string _pageWarmLastWait;
+        /// <summary>How many looks made nothing, by why (Live debug, the log line).</summary>
+        private readonly System.Collections.Generic.Dictionary<string, int> _pageWarmWaitWhy = new System.Collections.Generic.Dictionary<string, int>();
+        /// <summary>Test seams: whether the user is at the window, and how long since their last input (ms). Tempo never sets them.</summary>
+        internal static Func<bool> PageWarmAtWindowForTest;
+        internal static Func<double> PageWarmIdleMsForTest;
         private readonly System.Diagnostics.Stopwatch _pageWarmBusy = new System.Diagnostics.Stopwatch();
+        private readonly System.Diagnostics.Stopwatch _pageWarmWall = new System.Diagnostics.Stopwatch();
+        /// <summary>What making one window of each kind has cost so far (ms, a running average), so a slow one is started only
+        /// at the head of a slice. Seeded for the kinds measured slow (r61draw): combo boxes 4–22 ms, list views 7–18, the rich
+        /// text box 10–12.</summary>
+        private readonly System.Collections.Generic.Dictionary<Type, double> _pageWarmCost = new System.Collections.Generic.Dictionary<Type, double>();
+        private const double WarmSliceAtWindowMs = 4;
+        private const double WarmSliceAwayMs = 12;
+        private const int WarmQuietAfterInputMs = 150;
+
+        // ── Round 62 (2026-12-08, the user: "redraw and pre redraw cause lag or freeze on depend computers") ──────────────────
+        // Round 61 kept every slice short, but a slow WINDOW still ran alone at the head of one: a combo box of 38 items takes
+        // 22 ms here, two or three times that on a slow laptop, and on a PC where an accessibility tool listens to every
+        // control (UIA) far more — while the user is at the window, and even while the pointer moves over the sidebar (a
+        // hovered row's page went first "even while the window is in use"). Now:
+        //  - a window expected to take longer than WarmFeltMs is set aside while the user is at the window, and made only once
+        //    they are away or have left it alone for WarmIdleLongMs (a hovered row's page: once the pointer rests there), alone;
+        //  - "expected" scales with this PC: kinds not made yet are priced from how much longer than on Tempo's own PC the
+        //    common ones took (WarmReferenceMs);
+        //  - a PC where two slices were felt anyway (over twice WarmFeltMs) makes pages ahead only in real pauses from then on;
+        //  - nothing is made while a full-screen game is in front: no hurry, and every millisecond is the game's.
+        private const double WarmFeltMs = 24;
+        private const int WarmIdleLongMs = 1500;
+        /// <summary>Round 64: how long the pointer rests on a sidebar row before that page's slow windows are made (was WarmQuietAfterInputMs, 150).</summary>
+        private const int WarmRowRestMs = 100;
+
+        /// <summary>Windows set aside as slow (round 62), with the page each belongs to: made one per slice, when <see cref="PageWarmWait"/> allows.</summary>
+        private readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<TabPage, Control>> _pageWarmSlow =
+            new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<TabPage, Control>>();
+
+        /// <summary>What a window of these kinds took on Tempo's own PC (r61draw percontrol): the yardstick for this PC's speed.</summary>
+        private static readonly System.Collections.Generic.Dictionary<string, double> WarmReferenceMs =
+            new System.Collections.Generic.Dictionary<string, double>(StringComparer.Ordinal) { ["RoundedButton"] = 1.8, ["EmojiLabel"] = 0.6 };
+
+        /// <summary>
+        /// How many times longer than on Tempo's own PC windows take here: the MEDIAN of the last 64 yardstick windows (1 until
+        /// measured). A running average read 2.5× on Tempo's own PC in the first second after a start — its first windows were
+        /// made while the start-up's own work ran — and called it a slow PC; it settled at 1.4× (the user's log, 2026-12-08).
+        /// </summary>
+        private double _pageWarmSpeed = 1.0;
+        private int _pageWarmSpeedSamples;
+        private readonly System.Collections.Generic.List<double> _pageWarmSpeedRatios = new System.Collections.Generic.List<double>();
+
+        /// <summary>Slices felt anyway at the window (over twice <see cref="WarmFeltMs"/>), and whether this PC is now treated as slow.</summary>
+        private int _pageWarmFeltSlices;
+        private bool _pageWarmSlowPc;
+        private int _pageWarmSetAside;
+
+        /// <summary>A full-screen app in front, looked at once a second (the look reads the front window's process).</summary>
+        private long _pageWarmGameLookAt;
+        private string _pageWarmGameInFront;
+
+        /// <summary>Test seams (round 62): run after each window the warm-up makes, inside its timing (a slow PC, simulated); and
+        /// the full-screen app in front. Tempo never sets them.</summary>
+        internal static Action<Control> PageWarmAfterMakeForTest;
+        internal static Func<string> PageWarmGameForTest;
+
+        /// <summary>The full-screen app in front (process name) or null — looked at once a second.</summary>
+        private string WarmGameInFront()
+        {
+            long nowTick = Environment.TickCount64;
+            if (nowTick - _pageWarmGameLookAt >= 1000 || PageWarmGameForTest != null)
+            {
+                _pageWarmGameLookAt = nowTick;
+                try { _pageWarmGameInFront = PageWarmGameForTest != null ? PageWarmGameForTest() : Utils.GamePresence.FullscreenAppInFront(); }
+                catch { _pageWarmGameInFront = null; }
+            }
+            return _pageWarmGameInFront;
+        }
+        /// <summary>Since when animations have kept the warm-up waiting without a break (Environment.TickCount64; -1: none).</summary>
+        private long _pageWarmAnimSince = -1;
+
+        // ── The first open after a start in the tray (round 62) ────────────────────────────────────────────────────────────
+        //
+        // A start in the tray (with Windows, the usual way) makes only the main window's own handle; everything in it — the header,
+        // the sidebar, the status bar, the page it opens on — got its window inside the user's first click on the tray icon.
+        // Logged on the user's PC: "back from the tray in 540 ms (show 469 …)" for that first open (later opens: show ~50), a
+        // couple of seconds on a slow PC — the freeze "when I open it". Now, once Tempo has sat in the tray for a while
+        // (TrayPrepDelayMs: the sign-in rush is over), those windows are made a few milliseconds at a time — the shell and the
+        // page the window opens on, nothing else, so a Tempo that is never opened still holds little — and never while a
+        // full-screen game is in front. The other pages still wait for the first show (SchedulePageWarmUp), as before.
+        //
+        // Round 64 (2026-12-09, the user: "tab switch action, i saw pre load freeze for under second"): their log that evening —
+        // Tempo started in the tray at 20:21, opened at 21:36, and the first visits to Clicker and Settings held the window
+        // 333 ms and 488 ms ("the window was held … — opening the clicker page"). Only the start page (Accounts, theirs) had been
+        // made in the tray; the others were left to the warm-up after the first show, which gives way to the user's every move
+        // — and was overtaken by their clicks a second after the window came up. Now every page is made in the tray too, after
+        // the start page: one page after another in the sidebar's order, in 8 ms slices, only in pauses of the user's own input
+        // (TrayPrepPagesIdleMs without a key or mouse movement anywhere — nothing of the user's waits on this thread then, a
+        // low-level hook of Tempo's included), and never while a full-screen game is in front. Measured (r64check tray): the
+        // other pages are ~550 windows, under a second of work here; a first visit after it makes no window at all.
+        private const int TrayPrepDelayMs = 20000;
+        private const double TrayPrepSliceMs = 8;
+        /// <summary>Round 64: the pages after the start page are made only after this long without input anywhere (ms).</summary>
+        private const int TrayPrepPagesIdleMs = 1000;
+        private System.Windows.Forms.Timer _trayPrepTimer;
+        private System.Collections.Generic.Queue<Control> _trayPrepQueue;
+        private int _trayPrepMade;
+        private bool _trayPrepDone;
+        private string _trayPrepOutcome;
+        private readonly System.Diagnostics.Stopwatch _trayPrepBusy = new System.Diagnostics.Stopwatch();
+
+        // Round 64: the other pages, after the start page.
+        private bool _trayPrepStartPageDone;
+        private System.Collections.Generic.List<TabPage> _trayPrepPages;
+        private int _trayPrepPageAt;
+        private int _trayPrepPagesMade, _trayPrepPagesSlices, _trayPrepPagesWaits, _trayPrepPagesReady;
+        private double _trayPrepPagesWorstMs;
+        /// <summary>Every page was made in the tray: the first open and every first visit make no window.</summary>
+        private bool _trayPrepAllMade;
+        private string _trayPrepPagesOutcome;
+        private readonly System.Diagnostics.Stopwatch _trayPrepPagesBusy = new System.Diagnostics.Stopwatch();
+        private readonly System.Diagnostics.Stopwatch _trayPrepPagesWall = new System.Diagnostics.Stopwatch();
+        /// <summary>Test seam (round 64): how long since the user's last input anywhere (ms). Tempo never sets it.</summary>
+        internal static Func<double> TrayPrepIdleMsForTest;
+
+        /// <summary>After a start in the tray: makes the start page's windows ahead of the first open, then every other page's (see above).</summary>
+        private void ScheduleTrayPrep()
+        {
+            if (_trayPrepTimer != null || _trayPrepDone || IsDisposed) { return; }
+            _trayPrepTimer = new System.Windows.Forms.Timer { Interval = TrayPrepDelayMs };
+            _trayPrepTimer.Tick += (s, e) =>
+            {
+                if (_trayPrepTimer != null) { _trayPrepTimer.Interval = 30; }
+                TrayPrepSlice();
+            };
+            _trayPrepTimer.Start();
+        }
+
+        private void TrayPrepSlice()
+        {
+            try
+            {
+                if (_trayPrepDone || IsDisposed || Disposing || _shuttingDown || _tabs == null) { StopTrayPrep(null); return; }
+                // Opened meanwhile: the show makes whatever is left, and the pages' own warm-up takes over.
+                if (Visible)
+                {
+                    StopTrayPrep(_trayPrepStartPageDone ? null : "the window was opened first (" + _trayPrepMade + " windows were ready)");
+                    return;
+                }
+                if (WarmGameInFront() != null || _playEasing) { return; }
+                if (_trayPrepStartPageDone)
+                {
+                    TrayPrepPagesSlice();
+                    return;
+                }
+                if (_trayPrepQueue == null)
+                {
+                    // What the first show would make: the window's children, and of the tabs only the page on show. (Not by
+                    // Visible: in a hidden window every child reads Visible = false. The few hidden ones made here are made
+                    // by the pages' warm-up anyway, after the first show.)
+                    _trayPrepQueue = new System.Collections.Generic.Queue<Control>();
+                    foreach (Control top in Controls) { _trayPrepQueue.Enqueue(top); }
+                }
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                _trayPrepBusy.Start();
+                using (UiStallWatch.Doing("getting the start page ready in the tray"))
+                {
+                    while (_trayPrepQueue.Count > 0 && WarmElapsedMs(start) < TrayPrepSliceMs)
+                    {
+                        Control c = _trayPrepQueue.Dequeue();
+                        if (c == null || c.IsDisposed) { continue; }
+                        if (!c.IsHandleCreated)
+                        {
+                            IntPtr made = c.Handle;
+                            _trayPrepMade++;
+                        }
+                        if (c is TabControl tc)
+                        {
+                            // Only the page the window opens on here; the others come after it (round 64).
+                            if (tc.SelectedTab != null) { _trayPrepQueue.Enqueue(tc.SelectedTab); }
+                            continue;
+                        }
+                        foreach (Control child in c.Controls) { _trayPrepQueue.Enqueue(child); }
+                    }
+                }
+                _trayPrepBusy.Stop();
+                if (_trayPrepQueue.Count == 0)
+                {
+                    // The start page is ready; the other pages follow, in the user's pauses (round 64).
+                    _trayPrepStartPageDone = true;
+                    _trayPrepQueue = null;
+                    _trayPrepOutcome = "ready: " + _trayPrepMade + " windows made in " + _trayPrepBusy.ElapsedMilliseconds + " ms";
+                    Logger.Info("[perf] the start page for the first open from the tray: " + _trayPrepOutcome + ".");
+                }
+            }
+            catch (Exception ex)
+            {
+                // Nothing is lost: the first show makes whatever is not made.
+                Logger.Swallow("TrayPrepSlice", ex);
+                StopTrayPrep("stopped: " + ex.GetType().Name);
+            }
+        }
+
+        /// <summary>
+        /// Round 64: one slice of the other pages, made in the tray after the start page — a page at a time in the sidebar's order
+        /// (a parent before its children), only in a pause of the user's input. A window that would not fit in what is left of the
+        /// slice waits for the next one, which it starts.
+        /// </summary>
+        private void TrayPrepPagesSlice()
+        {
+            if (_trayPrepPages == null)
+            {
+                _trayPrepPages = new System.Collections.Generic.List<TabPage>();
+                foreach (TabPage p in _tabs.TabPages) { if (p != null && p != _tabs.SelectedTab) { _trayPrepPages.Add(p); } }
+                _trayPrepPageAt = 0;
+                _trayPrepPagesWall.Start();
+            }
+            // A pause of the user's own input, anywhere on the PC: nothing they do waits on this thread meanwhile. Looked at again
+            // when the pause could be long enough (not 33 times a second while they type or play).
+            double idle = TrayPrepIdleMsForTest != null ? TrayPrepIdleMsForTest() : Utils.InputIdle.Since().TotalMilliseconds;
+            if (idle < TrayPrepPagesIdleMs)
+            {
+                _trayPrepPagesWaits++;
+                if (_trayPrepTimer != null) { _trayPrepTimer.Interval = (int)Math.Max(30, Math.Min(TrayPrepPagesIdleMs, TrayPrepPagesIdleMs - idle + 20)); }
+                return;
+            }
+            if (_trayPrepTimer != null && _trayPrepTimer.Interval != 30) { _trayPrepTimer.Interval = 30; }
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            int madeHere = 0;
+            _trayPrepPagesBusy.Start();
+            using (UiStallWatch.Doing("making the pages in the tray"))
+            {
+                while (WarmElapsedMs(start) < TrayPrepSliceMs)
+                {
+                    if (_trayPrepQueue == null || _trayPrepQueue.Count == 0)
+                    {
+                        if (_trayPrepQueue != null) { _trayPrepPagesReady++; }   // the page before is done
+                        _trayPrepQueue = null;
+                        while (_trayPrepPageAt < _trayPrepPages.Count && _trayPrepQueue == null)
+                        {
+                            TabPage next = _trayPrepPages[_trayPrepPageAt++];
+                            if (next == null || next.IsDisposed) { continue; }
+                            _trayPrepQueue = new System.Collections.Generic.Queue<Control>();
+                            _trayPrepQueue.Enqueue(next);
+                        }
+                        if (_trayPrepQueue == null) { break; }   // every page done
+                    }
+                    Control c = _trayPrepQueue.Peek();
+                    if (c != null && !c.IsDisposed && !c.IsHandleCreated)
+                    {
+                        // A slow one (a combo box of many items, a list view) waits for a slice of its own.
+                        if (madeHere > 0 && WarmElapsedMs(start) + WarmCostOf(c) > TrayPrepSliceMs) { break; }
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        IntPtr made = c.Handle;
+                        PageWarmAfterMakeForTest?.Invoke(c);
+                        LearnWarmCost(c, WarmElapsedMs(t0), yardstick: false);
+                        _trayPrepPagesMade++;
+                        madeHere++;
+                    }
+                    _trayPrepQueue.Dequeue();
+                    if (c != null && !c.IsDisposed) { foreach (Control child in c.Controls) { _trayPrepQueue.Enqueue(child); } }
+                }
+            }
+            _trayPrepPagesBusy.Stop();
+            if (madeHere > 0)
+            {
+                _trayPrepPagesSlices++;
+                _trayPrepPagesWorstMs = Math.Max(_trayPrepPagesWorstMs, WarmElapsedMs(start));
+            }
+            if (_trayPrepQueue == null && _trayPrepPageAt >= _trayPrepPages.Count)
+            {
+                _trayPrepAllMade = true;
+                _trayPrepPagesWall.Stop();
+                _trayPrepPagesOutcome = "every page ready: " + _trayPrepPagesMade + " windows made in "
+                    + _trayPrepPagesBusy.ElapsedMilliseconds + " ms of work over "
+                    + (_trayPrepPagesWall.ElapsedMilliseconds / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s ("
+                    + _trayPrepPagesSlices + " slices, the longest " + _trayPrepPagesWorstMs.ToString("0", System.Globalization.CultureInfo.InvariantCulture)
+                    + " ms; waited for a pause in input " + _trayPrepPagesWaits + " time(s)) at " + DateTime.Now.ToString("HH:mm:ss");
+                Logger.Info("[perf] the other pages, made in the tray: " + _trayPrepPagesOutcome + " — no first visit makes a window now.");
+                StopTrayPrep(null);
+            }
+        }
+
+        private void StopTrayPrep(string outcome)
+        {
+            try { _trayPrepTimer?.Stop(); _trayPrepTimer?.Dispose(); } catch { }
+            _trayPrepTimer = null;
+            _trayPrepQueue = null;
+            _trayPrepBusy.Stop();
+            _trayPrepPagesBusy.Stop();
+            _trayPrepPagesWall.Stop();
+            if (_trayPrepDone) { return; }
+            _trayPrepDone = true;
+            if (outcome != null)
+            {
+                _trayPrepOutcome = outcome;
+                Logger.Info("[perf] the start page for the first open from the tray: " + outcome + ".");
+            }
+            // Round 64: the other pages' part ended before it was done — the window opened first (the warm-up after the first
+            // show makes the rest), or Tempo is closing.
+            if (_trayPrepStartPageDone && !_trayPrepAllMade && _trayPrepPagesOutcome == null && _trayPrepPages != null)
+            {
+                _trayPrepPagesOutcome = _trayPrepPagesReady + " of " + _trayPrepPages.Count + " other page(s) ready ("
+                    + _trayPrepPagesMade + " windows) when " + (Visible ? "the window was opened" : "it stopped") + "; the rest are made after the window shows";
+                if (Visible) { Logger.Info("[perf] the other pages, made in the tray: " + _trayPrepPagesOutcome + "."); }
+            }
+        }
 
         /// <summary>Starts making the hidden pages' windows once the window is on screen.</summary>
         private void SchedulePageWarmUp()
@@ -6835,50 +7538,158 @@ namespace AutoClicker.UI
         {
             if (_pageWarmStarted || _tabs == null || IsDisposed) { return; }
             _pageWarmStarted = true;
-            _pageWarmQueue = new System.Collections.Generic.Queue<Control>();
-            foreach (TabPage page in _tabs.TabPages) { _pageWarmQueue.Enqueue(page); }
-            // A moment after the window is up, so it does not compete with the reveal and the
-            // start-up layout check; then a slice every 30 ms.
-            _pageWarmTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            _pageWarmOrder = new System.Collections.Generic.List<TabPage>();
+            foreach (TabPage page in _tabs.TabPages) { _pageWarmOrder.Add(page); }
+            _pageWarmWall.Start();
+            // A moment after the window is up, so it does not compete with the reveal and the start-up layout check; then a
+            // look every 15 ms, which makes windows only while the window is quiet (PageWarmWait).
+            _pageWarmTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _pageWarmTimer.Tick += (s, e) =>
             {
-                _pageWarmTimer.Interval = 30;
+                if (_pageWarmTimer != null) { _pageWarmTimer.Interval = 15; }
+                // The whole tick, its checks too (round 62: a stall in an unnamed timer tick could not be told from this one).
+                using var doing = UiStallWatch.Doing("making pages ahead of their first visit");
                 WarmPagesSlice();
             };
             _pageWarmTimer.Start();
         }
 
-        /// <summary>Makes windows for up to ~8 ms, breadth-first (a parent before its children), then yields.</summary>
+        /// <summary>
+        /// The sidebar row of <paramref name="index"/> has the pointer (or the focus): its page's windows are made first, as its
+        /// click is likely next. Does nothing once that page is done, or before the warm-up has started (start-up, the tray).
+        /// </summary>
+        private void WarmPageFirst(int index, string why)
+        {
+            try
+            {
+                if (!_pageWarmStarted || _pageWarmDone || _pageWarmOrder == null || _tabs == null) { return; }
+                if (index < 0 || index >= _tabs.TabPages.Count) { return; }
+                TabPage page = _tabs.TabPages[index];
+                if (page == _pageWarmFirst || page == _tabs.SelectedTab) { return; }
+                System.Collections.Generic.Queue<Control> q = WarmQueueOf(page);
+                if ((q == null || q.Count == 0) && !_pageWarmSlow.Exists(p => p.Key == page)) { return; }
+                _pageWarmFirst = page;
+                _pageWarmFirstPicks++;
+                Logger.Debug("[perf] " + page.Text + "'s windows are made next: " + why + ".");
+            }
+            catch (Exception ex) { Logger.Swallow("WarmPageFirst", ex); }
+        }
+
+        /// <summary>
+        /// Makes windows for a few milliseconds while the window is quiet (<see cref="PageWarmWait"/>), a page at a time — a
+        /// parent before its children — then yields. A window whose kind takes longer than what is left of the slice waits for
+        /// the next one, where it runs first and alone.
+        /// </summary>
         private void WarmPagesSlice()
         {
             try
             {
-                var slice = System.Diagnostics.Stopwatch.StartNew();
+                if (_pageWarmOrder == null || _pageWarmDone) { return; }
+                // Closing: the timer goes (it outlived the window before — a harness's second MainForm met the first's).
+                if (IsDisposed || Disposing || _shuttingDown) { StopPageWarmUp(); return; }
+                string wait = PageWarmWait(out bool atWindow, out bool slowOk);
+                if (wait == null && !slowOk && _pageWarmSlow.Count > 0 && PeekWarmControl(out _) == null)
+                {
+                    // Only slow windows are left, and this is not the moment for them.
+                    wait = "slow windows wait for a pause";
+                }
+                if (wait != null)
+                {
+                    _pageWarmWaits++;
+                    _pageWarmLastWait = wait;
+                    _pageWarmWaitWhy[wait] = _pageWarmWaitWhy.TryGetValue(wait, out int n) ? n + 1 : 1;
+                    return;
+                }
+                double budget = atWindow ? WarmSliceAtWindowMs : WarmSliceAwayMs;
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                int madeHere = 0;
                 _pageWarmBusy.Start();
-                while (_pageWarmQueue.Count > 0 && slice.ElapsedMilliseconds < 8)
+                var doing = UiStallWatch.Doing("making pages ahead of their first visit");
+                try
                 {
-                    Control c = _pageWarmQueue.Dequeue();
-                    if (c == null || c.IsDisposed) { continue; }
-                    if (!c.IsHandleCreated)
+                    // A window set aside as slow goes first, alone, when this is the moment for one (round 62). A moment allowed only
+                    // by the pointer resting on a row (round 64: after WarmRowRestMs) is for that row's page alone: another page's
+                    // slow window waits for a real pause.
+                    int pick = _pageWarmSlow.Count > 0 ? 0 : -1;
+                    if (slowOk && pick >= 0 && _pageWarmFirst != null)
                     {
-                        // Its window, made now rather than inside the click that first shows it.
-                        IntPtr made = c.Handle;
-                        _pageWarmMade++;
+                        int mine = _pageWarmSlow.FindIndex(p => p.Key == _pageWarmFirst);
+                        if (mine >= 0) { pick = mine; }
+                        else if (_pageWarmSlowOnlyFirst) { pick = -1; }
                     }
-                    foreach (Control child in c.Controls) { _pageWarmQueue.Enqueue(child); }
+                    if (slowOk && pick >= 0)
+                    {
+                        System.Collections.Generic.KeyValuePair<TabPage, Control> slow = _pageWarmSlow[pick];
+                        _pageWarmSlow.RemoveAt(pick);
+                        Control sc = slow.Value;
+                        if (sc != null && !sc.IsDisposed)
+                        {
+                            if (!sc.IsHandleCreated)
+                            {
+                                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                                IntPtr made = sc.Handle;
+                                PageWarmAfterMakeForTest?.Invoke(sc);
+                                LearnWarmCost(sc, WarmElapsedMs(t0));
+                                _pageWarmMade++;
+                                madeHere++;
+                            }
+                            // Its children join its page's queue, in their turn.
+                            System.Collections.Generic.Queue<Control> pq = WarmQueueOf(slow.Key);
+                            if (pq != null) { foreach (Control child in sc.Controls) { pq.Enqueue(child); } }
+                        }
+                    }
+                    else
+                    {
+                        System.Collections.Generic.Queue<Control> firstQueue = _pageWarmOnlyFirst && _pageWarmFirst != null ? WarmQueueOf(_pageWarmFirst) : null;
+                        while (true)
+                        {
+                            Control c = PeekWarmControl(out System.Collections.Generic.Queue<Control> queue);
+                            if (c == null) { break; }
+                            // The pointer moving over the hovered row: that page only (round 62).
+                            if (firstQueue != null && !ReferenceEquals(queue, firstQueue)) { break; }
+                            if (!c.IsDisposed && !c.IsHandleCreated)
+                            {
+                                double expect = WarmCostOf(c);
+                                // The first of a kind that can be heavy is never made at the window either: a slow PC is not slow
+                                // evenly — an accessibility tool listening (UIA) makes list, combo and rich-text windows far slower
+                                // than buttons, so the yardstick under-priced a rich text box (34 ms where 22 was expected).
+                                if (!slowOk && (expect > WarmFeltMs || WarmUnlearntHeavy(c)))
+                                {
+                                    // Too slow for this moment: set aside (its children with it, as they come after it).
+                                    queue.Dequeue();
+                                    _pageWarmSlow.Add(new System.Collections.Generic.KeyValuePair<TabPage, Control>(PageOfWarm(c), c));
+                                    _pageWarmSetAside++;
+                                    continue;
+                                }
+                                if (madeHere > 0 && (WarmElapsedMs(start) + expect > budget || WarmInputWaiting())) { break; }
+                                // Its window, made now rather than inside the click that first shows it.
+                                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                                IntPtr made = c.Handle;
+                                PageWarmAfterMakeForTest?.Invoke(c);
+                                LearnWarmCost(c, WarmElapsedMs(t0));
+                                _pageWarmMade++;
+                                madeHere++;
+                            }
+                            queue.Dequeue();
+                            if (!c.IsDisposed) { foreach (Control child in c.Controls) { queue.Enqueue(child); } }
+                            if (WarmElapsedMs(start) >= budget) { break; }
+                        }
+                    }
                 }
-                _pageWarmBusy.Stop();
-                if (_pageWarmQueue.Count == 0)
+                finally
                 {
-                    StopPageWarmUp();
-                    // The Captions tab's status lines (model, engine, "start captions to see who is
-                    // talking") are written by its refresh, which ran only when the tab was opened: the
-                    // first visit showed the card empty for a frame. Cheap, and it leaves the transcript
-                    // alone while the tab is not on screen.
-                    try { RefreshCaptionsTab(); } catch (Exception ex) { Logger.Swallow("WarmPages/captions", ex); }
-                    Logger.Info("[perf] pages ready ahead of their first visit: " + _pageWarmMade +
-                                " windows made in " + _pageWarmBusy.ElapsedMilliseconds + " ms.");
+                    doing.Dispose();
+                    _pageWarmBusy.Stop();
+                    if (madeHere > 0)
+                    {
+                        _pageWarmSlices++;
+                        double ms = WarmElapsedMs(start);
+                        if (ms > _pageWarmWorstMs) { _pageWarmWorstMs = ms; }
+                        if (atWindow && ms > WarmFeltMs * 2) { _pageWarmFeltSlices++; }
+                        NoteWarmSpeed();
+                    }
                 }
+                if (PeekWarmControl(out _) == null && _pageWarmSlow.Count == 0) { FinishPageWarmUp(); }
             }
             catch (Exception ex)
             {
@@ -6888,12 +7699,317 @@ namespace AutoClicker.UI
             }
         }
 
+        /// <summary>
+        /// Why no window should be made at this moment (null: go ahead). <paramref name="atWindow"/>: the user is at the window
+        /// — it is in front, or the pointer is over one of Tempo's windows — so the slice is kept short.
+        /// </summary>
+        private string PageWarmWait(out bool atWindow) => PageWarmWait(out atWindow, out _);
+
+        /// <summary>
+        /// The same, and <paramref name="slowOk"/>: whether a window expected to be slow (over <see cref="WarmFeltMs"/>) may be made
+        /// now — the user away, or the window left alone for <see cref="WarmIdleLongMs"/> (the hovered row's page: once the
+        /// pointer rests on it).
+        /// </summary>
+        /// <summary>Set by <see cref="PageWarmWait"/>: the pointer moves over the hovered row, so only that page's windows may be made.</summary>
+        private bool _pageWarmOnlyFirst;
+
+        /// <summary>Round 64: set by <see cref="PageWarmWait"/> when the moment for slow windows comes only from the pointer resting on
+        /// a row — for that row's page alone.</summary>
+        private bool _pageWarmSlowOnlyFirst;
+
+        private string PageWarmWait(out bool atWindow, out bool slowOk)
+        {
+            atWindow = false;
+            slowOk = false;
+            _pageWarmOnlyFirst = false;
+            _pageWarmSlowOnlyFirst = false;
+            if (IsDisposed || !IsHandleCreated || _shuttingDown) { return "Tempo is closing"; }
+            if (_inMoveLoop) { return "the window is being moved or sized"; }
+            if (_showCloaked || _awaitingFirstReveal) { return "the window is coming up"; }
+            // (Round 61 put this under "the window is coming up", which it is not.)
+            if (_playEasing) { return "a Roblox window is in front (smoother play)"; }
+            // Round 62: a full-screen game in front — nothing here is wanted soon, and the game has every millisecond.
+            if (WarmGameInFront() != null) { return "a full-screen game is in front"; }
+            if ((_switchCurtain != null && (_switchCurtain.IsUp || _switchCurtain.IsAnimating))
+                || (_changeCurtain != null && (_changeCurtain.IsUp || _changeCurtain.IsAnimating)))
+            {
+                return "a switch or a fade is playing";
+            }
+            if (Motion.RunningCount > 0)
+            {
+                // An animation that never ends is a spinner by another name: past 10 s of them without a break the work goes
+                // on (between the user's own messages still) rather than waiting for ever.
+                if (_pageWarmAnimSince < 0) { _pageWarmAnimSince = Environment.TickCount64; }
+                if (Environment.TickCount64 - _pageWarmAnimSince < 10000) { return "an animation is playing"; }
+            }
+            else
+            {
+                _pageWarmAnimSince = -1;
+            }
+            if (Control.MouseButtons != MouseButtons.None) { return "a mouse button is held"; }
+            if (WarmInputWaiting()) { return "input is waiting"; }
+            // Hidden (the tray) or minimised, nobody can use it: on with the work.
+            if (!Visible || WindowState == FormWindowState.Minimized) { slowOk = true; return null; }
+            atWindow = PageWarmAtWindowForTest != null ? PageWarmAtWindowForTest() : UserAtTempo();
+            if (!atWindow) { slowOk = true; return null; }
+            double idle = PageWarmIdleMsForTest != null ? PageWarmIdleMsForTest() : Utils.InputIdle.Since().TotalMilliseconds;
+            // The pointer on a sidebar row: its page is wanted next, so its quick windows are made even while the pointer moves —
+            // its slow ones once the pointer rests (round 62: they ran while it moved, alone but still felt on a slow PC). Only
+            // that page's, while it moves: no other page is made in input.
+            _pageWarmOnlyFirst = false;
+            if (_pageWarmFirst != null)
+            {
+                // Round 64: its slow windows after a shorter rest (WarmRowRestMs) — the click usually follows a pause of a few
+                // hundred ms on the row, and a window still unmade then is made inside the click, all of the page's at once
+                // (the user's "freeze for under a second" on a first visit). One slow window per look, alone, as before.
+                slowOk = idle >= WarmRowRestMs;
+                if (!slowOk)
+                {
+                    System.Collections.Generic.Queue<Control> fq = WarmQueueOf(_pageWarmFirst);
+                    if (fq == null || fq.Count == 0) { return "the window is in use"; }   // only its slow ones left: they wait
+                    _pageWarmOnlyFirst = true;
+                }
+                else if (idle < WarmIdleLongMs)
+                {
+                    // Resting on the row, not yet a real pause: that page only, its slow windows included; the others wait.
+                    _pageWarmOnlyFirst = true;
+                    _pageWarmSlowOnlyFirst = true;
+                }
+                return null;
+            }
+            // A PC that felt the slices anyway (round 62): only in real pauses.
+            if (idle < (_pageWarmSlowPc ? WarmIdleLongMs : WarmQuietAfterInputMs))
+            {
+                return "the window is in use";
+            }
+            slowOk = idle >= WarmIdleLongMs;
+            return null;
+        }
+
+        /// <summary>The page a control is on (the warm-up's queues are per page).</summary>
+        private static TabPage PageOfWarm(Control c)
+        {
+            for (Control p = c; p != null; p = p.Parent) { if (p is TabPage tp) { return tp; } }
+            return null;
+        }
+
+        /// <summary>
+        /// After a slice (round 62): treat this PC as slow once two slices were felt anyway, or windows of the yardstick kinds
+        /// take well over twice what they take on Tempo's own PC — and say so once, with the figures.
+        /// </summary>
+        private void NoteWarmSpeed()
+        {
+            if (_pageWarmSlowPc) { return; }
+            // Three times or more at the median of 30 (Tempo's own PC: ~1.4× on its real screen, against figures taken on a desktop
+            // of a harness's own) — or slices felt at the window, which need no yardstick.
+            bool slowKinds = _pageWarmSpeedSamples >= 30 && _pageWarmSpeed >= 3.0;
+            if (_pageWarmFeltSlices < 2 && !slowKinds) { return; }
+            _pageWarmSlowPc = true;
+            Logger.Info("[perf] pages ahead: this PC makes windows slowly (" + _pageWarmSpeed.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                        + "× Tempo's own PC at the median of " + _pageWarmSpeedSamples + "; " + _pageWarmFeltSlices + " slice(s) at the window over "
+                        + (WarmFeltMs * 2).ToString("0") + " ms"
+                        + (_pageWarmSlowest != null ? "; the slowest window " + _pageWarmSlowest + " " + _pageWarmSlowestMs.ToString("0") + " ms" : "")
+                        + ") — from now on they are made only in real pauses (" + (WarmIdleLongMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                        + " s without input) or while Tempo is out of use.");
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetQueueStatus(uint flags);
+
+        /// <summary>Keyboard or mouse input waiting in the UI thread's queue: its turn comes first.</summary>
+        private static bool WarmInputWaiting()
+        {
+            const uint QsKey = 0x0001, QsMouseMove = 0x0002, QsMouseButton = 0x0004;
+            // The high word: what is in the queue now (the low word is what arrived since the last look).
+            return ((GetQueueStatus(QsKey | QsMouseMove | QsMouseButton) >> 16) & (QsKey | QsMouseMove | QsMouseButton)) != 0;
+        }
+
+        /// <summary>The window in front is one of Tempo's, or the pointer is over one.</summary>
+        private static bool UserAtTempo()
+        {
+            try
+            {
+                uint me = (uint)Environment.ProcessId;
+                IntPtr front = NativeMethods.GetForegroundWindow();
+                if (front != IntPtr.Zero && NativeMethods.GetWindowThreadProcessId(front, out uint fp) != 0 && fp == me) { return true; }
+                if (NativeMethods.GetCursorPos(out NativeMethods.POINT pt))
+                {
+                    IntPtr under = NativeMethods.WindowFromPoint(pt);
+                    if (under != IntPtr.Zero && NativeMethods.GetWindowThreadProcessId(under, out uint up) != 0 && up == me) { return true; }
+                }
+            }
+            catch { return true; }   // unknown: the careful answer
+            return false;
+        }
+
+        private static double WarmElapsedMs(long since) =>
+            (System.Diagnostics.Stopwatch.GetTimestamp() - since) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>What a window of this kind is expected to take to make (ms). A combo or list box puts every item into its new
+        /// window: measured 4 ms empty, 19 ms with 38 items — so by its items, at what the kind has cost per item so far.</summary>
+        private double WarmCostOf(Control c)
+        {
+            int items = c is ComboBox cb ? cb.Items.Count : c is ListBox lb ? lb.Items.Count : -1;
+            if (_pageWarmCost.TryGetValue(c.GetType(), out double ms))
+            {
+                return items >= 0 ? ms * (1 + items) : ms;   // learnt per item (plus one for the window itself)
+            }
+            // A kind not made yet: its price on Tempo's own PC, times how much slower windows have been here (round 62) — so
+            // the first combo box on a slow laptop is set aside, rather than learnt the hard way.
+            double seed = items >= 0 ? 4 + 0.45 * items
+                        : c is ListView || c is TreeView ? 15
+                        : c is RichTextBox ? 12
+                        : 1;
+            return seed * Math.Max(1.0, _pageWarmSpeed);
+        }
+
+        /// <summary>A kind not made yet whose price on Tempo's own PC is already 8 ms or more (a list view, the rich text box, a combo
+        /// box of ten items or more): its first window waits for a pause, and what it took prices the rest (round 62).</summary>
+        private bool WarmUnlearntHeavy(Control c)
+        {
+            if (_pageWarmCost.ContainsKey(c.GetType())) { return false; }
+            int items = c is ComboBox cb ? cb.Items.Count : c is ListBox lb ? lb.Items.Count : -1;
+            double seed = items >= 0 ? 4 + 0.45 * items
+                        : c is ListView || c is TreeView ? 15
+                        : c is RichTextBox ? 12
+                        : 1;
+            return seed >= 8;
+        }
+
+        /// <param name="yardstick">False for windows made in the tray (round 64): a sign-in start's busy minute would otherwise
+        /// stand for this PC's speed when the window is first used, and could set the slow-PC rule for the whole session.</param>
+        private void LearnWarmCost(Control c, double ms, bool yardstick = true)
+        {
+            Type t = c.GetType();
+            int items = c is ComboBox cb ? cb.Items.Count : c is ListBox lb ? lb.Items.Count : -1;
+            double unit = items >= 0 ? ms / (1 + items) : ms;
+            _pageWarmCost[t] = _pageWarmCost.TryGetValue(t, out double was) ? was * 0.6 + unit * 0.4 : unit;
+            // This PC's speed, from the yardstick kinds (round 62): the median of the last 64, so a burst of slow ones at a busy
+            // moment does not make a fast PC look slow.
+            if (yardstick && WarmReferenceMs.TryGetValue(t.Name, out double refMs) && refMs > 0)
+            {
+                double ratio = Math.Max(0.25, Math.Min(20, ms / refMs));
+                _pageWarmSpeedRatios.Add(ratio);
+                if (_pageWarmSpeedRatios.Count > 64) { _pageWarmSpeedRatios.RemoveAt(0); }
+                var sorted = new System.Collections.Generic.List<double>(_pageWarmSpeedRatios);
+                sorted.Sort();
+                _pageWarmSpeed = sorted[sorted.Count / 2];
+                _pageWarmSpeedSamples++;
+            }
+            // (The warm-up's own slowest window: not one made in the tray.)
+            if (yardstick && ms > _pageWarmSlowestMs)
+            {
+                _pageWarmSlowestMs = ms;
+                _pageWarmSlowest = t.Name + (items >= 0 ? " (" + items + " items)" : "") + (string.IsNullOrEmpty(c.Name) ? "" : " " + c.Name);
+            }
+        }
+
+        /// <summary>The slowest window the warm-up made, and how long it took (Live debug, the log line).</summary>
+        private string _pageWarmSlowest;
+        private double _pageWarmSlowestMs;
+
+        /// <summary>The next window to look at: from the page whose row the pointer came to, else from the first page in the
+        /// sidebar's order with any left; null when every page is done.</summary>
+        private Control PeekWarmControl(out System.Collections.Generic.Queue<Control> queue)
+        {
+            TabPage first = _pageWarmFirst;
+            if (first != null)
+            {
+                queue = WarmQueueOf(first);
+                if (queue != null && queue.Count > 0) { return queue.Peek(); }
+                // Kept while its slow windows wait for the pointer to rest (round 62), so they go first then.
+                if (!_pageWarmSlow.Exists(p => p.Key == first)) { _pageWarmFirst = null; }
+            }
+            foreach (TabPage page in _pageWarmOrder)
+            {
+                queue = WarmQueueOf(page);
+                if (queue != null && queue.Count > 0) { return queue.Peek(); }
+            }
+            queue = null;
+            return null;
+        }
+
+        private System.Collections.Generic.Queue<Control> WarmQueueOf(TabPage page)
+        {
+            if (page == null || page.IsDisposed) { return null; }
+            if (!_pageWarmQueues.TryGetValue(page, out System.Collections.Generic.Queue<Control> q))
+            {
+                q = new System.Collections.Generic.Queue<Control>();
+                q.Enqueue(page);
+                _pageWarmQueues[page] = q;
+            }
+            return q;
+        }
+
+        private void FinishPageWarmUp()
+        {
+            _pageWarmDone = true;
+            StopPageWarmUp();
+            // The Captions tab's status lines (model, engine, "start captions to see who is
+            // talking") are written by its refresh, which ran only when the tab was opened: the
+            // first visit showed the card empty for a frame. Cheap, and it leaves the transcript
+            // alone while the tab is not on screen.
+            try { RefreshCaptionsTab(); } catch (Exception ex) { Logger.Swallow("WarmPages/captions", ex); }
+            if (_pageWarmMade == 0 && _trayPrepAllMade)
+            {
+                // Round 64: every page was made in the tray — nothing was left for after the first show.
+                Logger.Info("[perf] pages ready ahead of their first visit: every page was made in the tray, nothing was left to make.");
+                return;
+            }
+            Logger.Info("[perf] pages ready ahead of their first visit: " + _pageWarmMade +
+                        " windows made in " + _pageWarmBusy.ElapsedMilliseconds + " ms" + PageWarmDetail() + ".");
+        }
+
+        /// <summary>" of work over 3.4 s (212 slices, the longest 19 ms; waited 41 times for the user, …)" — for the log line and
+        /// Live debug.</summary>
+        private string PageWarmDetail()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(" of work over ").Append((_pageWarmWall.ElapsedMilliseconds / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+              .Append(" s (").Append(_pageWarmSlices).Append(" slices, the longest ").Append(_pageWarmWorstMs.ToString("0", System.Globalization.CultureInfo.InvariantCulture))
+              .Append(" ms");
+            if (_pageWarmSlowest != null)
+            {
+                sb.Append(", the slowest window ").Append(_pageWarmSlowest).Append(' ')
+                  .Append(_pageWarmSlowestMs.ToString("0", System.Globalization.CultureInfo.InvariantCulture)).Append(" ms");
+            }
+            sb.Append("; held back ").Append(_pageWarmWaits).Append(" time(s)");
+            if (_pageWarmWaitWhy.Count > 0)
+            {
+                sb.Append(": ");
+                bool firstWhy = true;
+                foreach (System.Collections.Generic.KeyValuePair<string, int> w in _pageWarmWaitWhy)
+                {
+                    if (!firstWhy) { sb.Append(", "); }
+                    sb.Append(w.Key).Append(" ×").Append(w.Value);
+                    firstWhy = false;
+                }
+            }
+            if (_pageWarmFirstPicks > 0) { sb.Append("; ").Append(_pageWarmFirstPicks).Append(" page(s) made first for a pointer on its row"); }
+            // Round 62: the slow windows kept for a pause, and this PC's speed against Tempo's own.
+            if (_pageWarmSetAside > 0)
+            {
+                sb.Append("; ").Append(_pageWarmSetAside).Append(" slow window(s) kept for a pause");
+                if (_pageWarmSlow.Count > 0) { sb.Append(" (").Append(_pageWarmSlow.Count).Append(" still waiting)"); }
+            }
+            if (_pageWarmSpeedSamples > 0)
+            {
+                sb.Append("; windows take ").Append(_pageWarmSpeed.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append("× as long as on Tempo's own PC").Append(_pageWarmSlowPc ? " (made only in real pauses)" : "");
+            }
+            sb.Append(')');
+            return sb.ToString();
+        }
+
         private void StopPageWarmUp()
         {
             try { _pageWarmTimer?.Stop(); _pageWarmTimer?.Dispose(); } catch { }
             _pageWarmTimer = null;
-            _pageWarmQueue = null;
+            _pageWarmQueues.Clear();
+            _pageWarmSlow.Clear();
+            _pageWarmFirst = null;
             _pageWarmBusy.Stop();
+            _pageWarmWall.Stop();
         }
 
         // (Update checking, the prompt and the installer live in MainForm.Updates.cs.)
@@ -7099,10 +8215,9 @@ namespace AutoClicker.UI
                 // separators, and small painted stat icons.
                 Padding = new Padding(8, 0, 14, 0),
                 SizingGrip = true,
-                // StatusStrip defaults this to FALSE, unlike ToolStrip. Without it the
-                // ToolTipText set on every segment is simply never shown, which is why
-                // the strip could explain none of its eleven figures.
-                ShowItemToolTips = true
+                // The segments' ToolTipText is shown by TipStyle.ItemTips (below), not by the strip: WinForms
+                // shows a strip item's tip only while the window is the active one, so a pointer resting on
+                // the bar of a Tempo window that hadn't been clicked learned nothing (round 54).
             };
             // A coloured dot precedes the state word and recolours with the engine
             // state (green running / amber paused / grey idle) for an at-a-glance read.
@@ -7130,7 +8245,14 @@ namespace AutoClicker.UI
             _statusHint = new ToolStripStatusLabel("") { AutoSize = true };
             // Progress (target run) and throttle indicators are hidden until relevant.
             _statusProgress = new ToolStripStatusLabel("") { AutoSize = true, Visible = false };
-            _statusThrottle = new ToolStripStatusLabel("\u26A1 throttling") { AutoSize = true, Visible = false };
+            // Translated (round 51): it read "\u26A1 throttling" in every language.
+            _statusThrottle = new ToolStripStatusLabel("\u26A1 " + Localization.T("throttling"))
+            {
+                AutoSize = true,
+                Visible = false,
+                // The one segment of the strip with no tip (round 51): what it means, said where it shows.
+                ToolTipText = Localization.T("Anti-Freeze is slowing the clicks down: the app being clicked answers slowly, or the PC is busy. The speed comes back as things recover.")
+            };
 
             // How each item is drawn (StatusStripRenderer): the state's dot, the hint that takes the
             // middle, and the figures on two chips — what Tempo costs (CPU · RAM · Up) and this
@@ -7171,8 +8293,9 @@ namespace AutoClicker.UI
             _statusThrottle.AvailableChanged += (s, e) => FitStatusBarToWidth();
 
             WireStatusBarShortcuts();
-            // Its segments' tips in the theme, not Windows' bright default.
+            // Its segments' tips in the theme, not Windows' bright default — and on a rest whichever window is active.
             TipStyle.Apply(_statusStrip);
+            TipStyle.ItemTips(_statusStrip);
             StyleStatusBar();
 
             // Order matters for docking: status strip bottom first, header top
@@ -7199,11 +8322,18 @@ namespace AutoClicker.UI
                 () => BuildActiveTheme(),
                 () => _settings != null ? _settings.NotificationCorner : 0,
                 () => (_settings != null ? Math.Max(2, Math.Min(20, _settings.NotificationDurationSeconds)) : 5) * 1000,
-                MuteMirroredApp);
+                MuteMirroredApp,
+                // Round 50: while Windows is locked cards wait and new ones are kept for one card after the unlock; that
+                // card (and the one after a full-screen app) opens the history.
+                locked: SessionLockedNow,
+                openHistory: () => UI.NotificationHistoryForm.ShowFor(this, _theme),
+                ownIcon: TempoNotifyIcon);
 
             _uiTimer = new System.Windows.Forms.Timer { Interval = 200 };
             _uiTimer.Tick += (s, e) =>
             {
+                // Round 62: a hold inside this tick is named for it (UiStallWatch); a job inside it names itself.
+                using var doing = UiStallWatch.Doing("the 200 ms refresh (status bar, live figures, checks)");
                 UpdateLiveDisplays();
                 WatchExternalLiveCaptions();
                 MaybeShowSoundNoteForTempoEngine();
@@ -8045,6 +9175,9 @@ namespace AutoClicker.UI
                         if (rowHadFocus && !nav.Focused && !nav.IsDisposed && nav.CanFocus) { nav.Focus(); }
                     }
                 };
+                // Round 61: the pointer (or the focus) on a row — its page's windows are made first, ahead of the click.
+                nav.MouseEnter += (s, e) => WarmPageFirst(index, "the pointer is on its row");
+                nav.GotFocus += (s, e) => WarmPageFirst(index, "its row has the keyboard focus");
                 // Clicker holds Profiles: a chevron on Clicker shows or hides it; Profiles sits set in under it.
                 if (IsNavGroupParent(i) && NavGroupHasChildren())
                 {
@@ -10054,7 +11187,7 @@ namespace AutoClicker.UI
             // HAD translations sitting unused because the menu never asked for them.
             _trayShowHideItem = new ToolStripMenuItem(Utils.Localization.T("Show / Hide"))
             { Tag = new TrayItemStyle(TrayGlyph.Window) };
-            _trayShowHideItem.Click += (s, e) => TrayAction("Show/Hide", () =>
+            _trayShowHideItem.Click += (s, e) => TrayAction(s, "Show/Hide", () =>
             {
                 // What the item said when the menu opened (UpdateTrayMenuDetails).
                 if (_trayShowHideHides) { HideToTrayAnimated(); }
@@ -10064,7 +11197,7 @@ namespace AutoClicker.UI
 
             _trayStartStopItem = new ToolStripMenuItem(Utils.Localization.T("Start / Stop"))
             { Tag = new TrayItemStyle(TrayGlyph.Play) };
-            _trayStartStopItem.Click += (s, e) => TrayAction("Start/Stop", ToggleEngine);
+            _trayStartStopItem.Click += (s, e) => TrayAction(s, "Start/Stop", ToggleEngine);
             _trayMenu.Items.Add(_trayStartStopItem);
 
             // Only while a macro is playing: Start/Stop above is the CLICKER's, and a macro
@@ -10072,7 +11205,7 @@ namespace AutoClicker.UI
             // hotkey — the thing someone reaching for the tray may not remember.
             _trayStopMacroItem = new ToolStripMenuItem(Utils.Localization.T("Stop macro"))
             { Tag = new TrayItemStyle(TrayGlyph.Stop), Visible = false };
-            _trayStopMacroItem.Click += (s, e) => TrayAction("Stop macro", () =>
+            _trayStopMacroItem.Click += (s, e) => TrayAction(s, "Stop macro", () =>
             {
                 if (_player != null && _player.IsPlaying) { _player.Stop(); }
             });
@@ -10111,7 +11244,7 @@ namespace AutoClicker.UI
             // open: the one security action that should never need the window first.
             _trayAccountsItem = new ToolStripMenuItem(Utils.Localization.T("Roblox accounts"))
             { Tag = new TrayItemStyle(TrayGlyph.Accounts), Visible = false };
-            _trayAccountsItem.Click += (s, e) => TrayAction("Roblox accounts", OpenAccountsFromTray);
+            _trayAccountsItem.Click += (s, e) => TrayAction(s, "Roblox accounts", OpenAccountsFromTray);
             _trayMenu.Items.Add(_trayAccountsItem);
 
             _trayAntiAfkItem = TrayRobloxSwitch(Utils.Localization.T("Anti-AFK"), TrayGlyph.Afk, RobloxTraySwitch.AntiAfk);
@@ -10120,7 +11253,7 @@ namespace AutoClicker.UI
 
             _trayLockVaultItem = new ToolStripMenuItem(Utils.Localization.T("Lock vault"))
             { Tag = new TrayItemStyle(TrayGlyph.Lock), Visible = false };
-            _trayLockVaultItem.Click += (s, e) => TrayAction("Lock vault", LockVaultFromTray);
+            _trayLockVaultItem.Click += (s, e) => TrayAction(s, "Lock vault", LockVaultFromTray);
             _trayMenu.Items.Add(_trayLockVaultItem);
 
             // The caption switches under their heading — only while Captions is on (UpdateTrayMenuDetails).
@@ -10136,7 +11269,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.Captions) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayCaptionsItem.Click += (s, e) => TrayAction("Live captions", ToggleLiveCaptions);
+            _trayCaptionsItem.Click += (s, e) => TrayAction(s, "Live captions", ToggleLiveCaptions);
             _trayMenu.Items.Add(_trayCaptionsItem);
 
             // Switches, like Live captions above. They were ticked items, and once the menu drew
@@ -10148,7 +11281,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.History) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayCaptionHistoryItem.Click += (s, e) => TrayAction("Caption history", ToggleCaptionHistoryWindow);
+            _trayCaptionHistoryItem.Click += (s, e) => TrayAction(s, "Caption history", ToggleCaptionHistoryWindow);
             _trayMenu.Items.Add(_trayCaptionHistoryItem);
 
             // "Move captions (drag to reposition)" was the longest row in the menu, and half of it
@@ -10159,7 +11292,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.Move) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayMoveCaptionsItem.Click += (s, e) => TrayAction("Move captions", ToggleCaptionMoveMode);
+            _trayMoveCaptionsItem.Click += (s, e) => TrayAction(s, "Move captions", ToggleCaptionMoveMode);
             _trayMenu.Items.Add(_trayMoveCaptionsItem);
 
             // In the tray on purpose: someone who has just come out of a game and
@@ -10170,7 +11303,7 @@ namespace AutoClicker.UI
                 CheckOnClick = false,
                 Tag = new TrayItemStyle(TrayGlyph.Inbox)
             };
-            _trayNotifyHistoryItem.Click += (s, e) => TrayAction("Notification history",
+            _trayNotifyHistoryItem.Click += (s, e) => TrayAction(s, "Notification history",
                 () => UI.NotificationHistoryForm.ShowFor(this, _theme));
             _trayMenu.Items.Add(new ToolStripSeparator());
 
@@ -10222,7 +11355,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.Keys) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayGuardShortcutsItem.Click += (s, e) => TrayAction("Hold back Windows shortcuts",
+            _trayGuardShortcutsItem.Click += (s, e) => TrayAction(s, "Hold back Windows shortcuts",
                 () => SetGuardWindowsShortcuts(_trayGuardShortcutsItem.Checked, "tray menu"));
             _trayWindowMenu.DropDownItems.Add(_trayGuardShortcutsItem);
             _trayWindowMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -10292,7 +11425,7 @@ namespace AutoClicker.UI
             // and once an update is known it reads "Update to v…" and opens it directly.
             var trayUpdate = new ToolStripMenuItem(Utils.Localization.T("Check for updates…"))
             { Tag = new TrayItemStyle(TrayGlyph.Refresh) };
-            trayUpdate.Click += (s, e) => TrayAction("Check for updates", () => OnTrayUpdateClicked(s, e));
+            trayUpdate.Click += (s, e) => TrayAction(s, "Check for updates", () => OnTrayUpdateClicked(s, e));
             _trayMenu.Items.Add(trayUpdate);
             _trayUpdateItem = trayUpdate;
 
@@ -10314,7 +11447,7 @@ namespace AutoClicker.UI
             // it comes back the way it was: on screen, or in the tray if the window was hidden.
             var trayRestart = new ToolStripMenuItem(Utils.Localization.T("Restart Tempo"))
             { Tag = new TrayItemStyle(TrayGlyph.Restart) };
-            trayRestart.Click += (s, e) => TrayAction("Restart", RestartFromTray);
+            trayRestart.Click += (s, e) => TrayAction(s, "Restart", RestartFromTray);
             _trayMenu.Items.Add(trayRestart);
 
             var trayExit = new ToolStripMenuItem(Utils.Localization.T("Exit"))
@@ -10330,7 +11463,8 @@ namespace AutoClicker.UI
                 Visible = !HostedByAnotherProgram,
                 ContextMenuStrip = _trayMenu
             };
-            _trayIcon.DoubleClick += (s, e) => TrayAction("Show/Hide", ToggleWindowVisibility);
+            // Named as the menu's Show/Hide row: the icon itself has no words.
+            _trayIcon.DoubleClick += (s, e) => TrayAction(_trayShowHideItem, "Show/Hide", ToggleWindowVisibility);
             // A balloon can carry a click (the update notices use it); see OnTrayBalloonClicked.
             _trayIcon.BalloonTipClicked += OnTrayBalloonClicked;
             _trayIcon.BalloonTipClosed += (s, e) => _balloonClickAction = null;
@@ -10414,7 +11548,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(glyph) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            item.Click += (s, e) => TrayAction(which.ToString(), () => SetRobloxSwitchFromTray(which, !RobloxSwitchOn(which)));
+            item.Click += (s, e) => TrayAction(s, which.ToString(), () => SetRobloxSwitchFromTray(which, !RobloxSwitchOn(which)));
             _trayMenu.Items.Add(item);
             return item;
         }
@@ -10448,7 +11582,7 @@ namespace AutoClicker.UI
                 };
                 TempoFeature? feature = FeatureForTab(page);
                 if (feature != null && FeatureOff(feature.Value)) { item.ShortcutKeyDisplayString = Utils.Localization.T("Off"); }
-                item.Click += (s, e) => TrayAction("Open tab " + key, () =>
+                item.Click += (s, e) => TrayAction(s, "Open tab " + key, () =>
                 {
                     if (accounts) { OpenAccountsFromTray(); }
                     else { ShowFromTrayOnTab(key); }
@@ -10527,7 +11661,7 @@ namespace AutoClicker.UI
                         Enabled = !running,
                         Tag = new TrayItemStyle(TrayGlyph.Dot)
                     };
-                    item.Click += (s, e) => TrayAction("Switch profile",
+                    item.Click += (s, e) => TrayAction(s, "Switch profile",
                         () => ActivateProfileByName(name, ProfileSwitchSource.Tray));
                     _trayProfileItem.DropDownItems.Add(item);
                 }
@@ -10540,7 +11674,7 @@ namespace AutoClicker.UI
                 _trayProfileItem.DropDownItems.Add(new ToolStripSeparator());
                 var more = new ToolStripMenuItem(Utils.Localization.T("More in the Profiles tab…"))
                 { Tag = new TrayItemStyle(TrayGlyph.Profile) };
-                more.Click += (s, e) => TrayAction("Profiles tab", () => ShowFromTrayOnTab("profiles"));
+                more.Click += (s, e) => TrayAction(s, "Profiles tab", () => ShowFromTrayOnTab("profiles"));
                 _trayProfileItem.DropDownItems.Add(more);
             }
 
@@ -10937,9 +12071,57 @@ namespace AutoClicker.UI
                 // Fallback to Windows' own notification. (This line was accidentally
                 // turned into a recursive TempoNotify call by an earlier bulk rename —
                 // it must not call TempoNotify, or the off-custom path stack-overflows.)
+                // It files itself in the history too (RecordWindowsNotification).
                 ShowWindowsNotification(timeoutMs, title, text, icon, onClick);
             }
             catch (Exception ex) { Utils.Logger.Swallow("TempoNotify", ex); }
+        }
+
+        // The last notification put through Windows, for counting a repeat on its row (RecordWindowsNotification).
+        private string _lastWindowsNotice;
+        private DateTime _lastWindowsNoticeUtc = DateTime.MinValue;
+        // For Live debug: how many went through Windows into the history, how many Windows was holding back, and why last.
+        private int _windowsNoticesFiled, _windowsNoticesHeld;
+        private string _windowsHeldLastReason;
+
+        /// <summary>
+        /// Round 57 ("improve notification"): a notification shown through Windows — Tempo's own cards switched off — goes
+        /// into Tempo's notification history as well. Only a card ever reached it, so with the cards off (the user's choice)
+        /// the history, the tray's "N missed" and Settings' "N you didn't see" knew nothing of Tempo's own news: an anti-AFK
+        /// warning, a client brought back, a start refused. When Windows is holding its pop-ups back — a full-screen game,
+        /// Do not disturb, a locked PC — it is filed as missed with why: Windows puts it in its notification centre without
+        /// showing it, and the tray's count says there is something to read. The same words again within ten minutes are
+        /// counted on their row (×N), as a card's repeats are. <paramref name="turnedOffInWindows"/>: Windows has Tempo's
+        /// notifications switched off, so nothing showed at all — missed, and that is why.
+        /// </summary>
+        private void RecordWindowsNotification(string title, string text, ToolTipIcon icon, bool turnedOffInWindows)
+        {
+            try
+            {
+                string reason;
+                bool held;
+                if (turnedOffInWindows) { held = true; reason = "Tempo's notifications are turned off in Windows' settings"; }
+                else if (SessionLockedNow()) { held = true; reason = "Windows was locked"; }
+                else { held = Utils.GamePresence.WindowsHoldsPopUps(out reason); }
+                string kind = KindFor(icon).ToString();
+                _windowsNoticesFiled++;
+                if (held)
+                {
+                    _windowsNoticesHeld++;
+                    _windowsHeldLastReason = reason;
+                    Utils.NotificationHistory.Add("Tempo", title, text, kind, Utils.NotificationHistory.Outcome.Missed, reason);
+                    Utils.Logger.Info("[Notify] Windows didn't pop it up (" + reason + "): '" + title + "' — filed in the history as missed.");
+                    return;
+                }
+                string key = title + "\n" + text;
+                bool repeat = string.Equals(key, _lastWindowsNotice, StringComparison.Ordinal)
+                              && DateTime.UtcNow - _lastWindowsNoticeUtc < TimeSpan.FromMinutes(10);
+                _lastWindowsNotice = key;
+                _lastWindowsNoticeUtc = DateTime.UtcNow;
+                Utils.NotificationHistory.Add("Tempo", title, text, kind,
+                    repeat ? Utils.NotificationHistory.Outcome.Repeated : Utils.NotificationHistory.Outcome.Shown);
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("RecordWindowsNotification", ex); }
         }
 
         /// <summary>
@@ -10956,12 +12138,16 @@ namespace AutoClicker.UI
                 // Off the UI thread: the first toast of a session loads Windows' notification classes.
                 System.Threading.ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    bool shown = Utils.WindowsToast.Show(title, text, () => UiInvoke(() => TrayAction("Notification click", click)));
+                    bool shown = Utils.WindowsToast.Show(title, text, () => UiInvoke(() => TrayAction("Notification click", click, title)),
+                                                         out bool offInWindows);
                     if (!shown) { UiInvoke(() => ShowTrayBalloon(timeoutMs, title, text, icon, onClick)); }
+                    // Into the history once Windows has said whether it takes Tempo's notifications at all (round 57).
+                    UiInvoke(() => RecordWindowsNotification(title, text, icon, offInWindows));
                 });
                 return;
             }
             ShowTrayBalloon(timeoutMs, title, text, icon, onClick);
+            RecordWindowsNotification(title, text, icon, false);
         }
 
         /// <summary>
@@ -11212,8 +12398,12 @@ namespace AutoClicker.UI
         /// Note this cannot save the app from a NATIVE crash (an access violation
         /// inside the speech engine is a corrupted-state exception that .NET refuses to
         /// deliver to managed code) — see <see cref="Utils.CaptionCrashGuard"/> for that.
+        ///
+        /// <paramref name="what"/> is the log's English label. The card names the action by <paramref name="shown"/>:
+        /// what was clicked, as it read on screen — a menu row with its submenus, or a notification and its button.
+        /// It used to show <paramref name="what"/>, so a Spanish card said «Restart», a word the user never saw.
         /// </summary>
-        private void TrayAction(string what, Action action)
+        private void TrayAction(string what, Action action, string shown = null)
         {
             try
             {
@@ -11225,11 +12415,35 @@ namespace AutoClicker.UI
                 try
                 {
                     TempoNotify(6000, "Tempo",
-                        "\"" + what + "\" couldn't run: " + ex.Message,
+                        Localization.F("\"{0}\" couldn't run: {1}",
+                                       string.IsNullOrWhiteSpace(shown) ? Localization.T(what) : shown, ex.Message),
                         ToolTipIcon.Warning, always: true);   // their action failed
                 }
                 catch { }
             }
+        }
+
+        /// <summary>TrayAction for a tray menu row (a Click handler's sender): a failure names that row as it read.</summary>
+        private void TrayAction(object menuRow, string what, Action action) => TrayAction(what, action, TrayPath(menuRow));
+
+        /// <summary>
+        /// A tray menu row as it read on screen, with the submenus it sits in — "Overlays › Opacity › 50%" — without the
+        /// menu's mnemonic ampersands or a closing "…". Null for anything that isn't a menu row.
+        /// </summary>
+        internal static string TrayPath(object menuRow)
+        {
+            try
+            {
+                var parts = new System.Collections.Generic.List<string>();
+                for (ToolStripItem item = menuRow as ToolStripItem; item != null && parts.Count < 8; item = item.OwnerItem)
+                {
+                    string text = (item.Text ?? "").Replace("&&", "\u0001").Replace("&", "").Replace("\u0001", "&").Trim();
+                    if (text.EndsWith("…", StringComparison.Ordinal)) { text = text.Substring(0, text.Length - 1).TrimEnd(); }
+                    if (text.Length > 0) { parts.Insert(0, text); }
+                }
+                return parts.Count == 0 ? null : string.Join(" › ", parts);
+            }
+            catch { return null; }
         }
 
         /// <summary>
@@ -11309,7 +12523,7 @@ namespace AutoClicker.UI
                         // the configured one — the number worth a glance from the tray.
                         double cps = _engine.EffectiveClicksPerSecond;
                         doing = Utils.Localization.T("Clicking") +
-                                (cps > 0.05 ? " · " + cps.ToString(cps >= 10 ? "0" : "0.#") + " CPS" : "");
+                                (cps > 0.05 ? " · " + cps.ToString(cps >= 10 ? "0" : "0.#", Localization.NumberCulture) + " CPS" : "");
                     }
                     else
                     {
@@ -11386,8 +12600,9 @@ namespace AutoClicker.UI
                 // in the warning colour, since it is something to go and look at.
                 if (_trayNotifyHistoryItem != null && _trayNotifyHistoryItem.Tag is TrayItemStyle nh)
                 {
+                    // The ones not looked at yet (round 50): read in the history window, they stop alerting here.
                     int missed = 0;
-                    try { missed = Utils.NotificationHistory.MissedCount(); } catch { }
+                    try { missed = Utils.NotificationHistory.UnreadMissedCount(); } catch { }
                     _trayNotifyHistoryItem.ShortcutKeyDisplayString =
                         missed > 0 ? Utils.Localization.F("{0} missed", missed) : null;
                     nh.HintAlert = missed > 0;
@@ -11471,6 +12686,7 @@ namespace AutoClicker.UI
             }
 
             Tip(_statusState, "What Tempo is doing right now, and the hotkey that changes it.");
+            _statusStateTip = _statusState?.ToolTipText;
             Opens(_statusProfile, "profiles", "The active profile. Click to open the Profiles tab.");
             Opens(_statusHint, "clicker", "How the clicker is set up. Click to open the Clicker tab.");
 
@@ -11552,6 +12768,8 @@ namespace AutoClicker.UI
                 SetStatusIcon(_statusRam, StatusIcons.Kind.Ram, system, icon);
                 SetStatusIcon(_statusUptime, StatusIcons.Kind.Uptime, system, icon);
 
+                // The state's colour from the new palette (it kept the old one after a theme change).
+                RefreshStatusState();
                 FitStatusFigures(reset: true);
                 FitStatusBarToWidth();
             }
@@ -12022,14 +13240,15 @@ namespace AutoClicker.UI
 
         private void OnEngineStateChanged(EngineState state)
         {
+            // Round 61: anti-AFK's own half-second pause of the clicker (and its end) — the run goes on: no tone, the clicking
+            // indicator left up, the page left locked (see _antiAfkQuietPause in MainForm.AntiAfk.cs).
+            if (_antiAfkQuietPause && (state == EngineState.Paused || state == EngineState.Running)) { return; }
             Point keepScroll = CaptureActiveScroll();
             switch (state)
             {
                 case EngineState.Running:
                     _bigStatusLabel.Text = Localization.T("RUNNING");
                     _bigStatusLabel.ForeColor = _theme.SuccessText;
-                    _statusState.Text = "\u25CF  " + Localization.T("Running");
-                    _statusState.ForeColor = _theme.SuccessText;
                     _stopBtn.Enabled = true;
                     ShowClickingIndicator(true);
                     if (_soundOnStartCheck != null && _soundOnStartCheck.Checked) { PlayRunTone(true); }
@@ -12038,8 +13257,6 @@ namespace AutoClicker.UI
                 case EngineState.Idle:
                     _bigStatusLabel.Text = Localization.T("IDLE");
                     _bigStatusLabel.ForeColor = _theme.TextMuted;
-                    _statusState.Text = "\u25CF  " + Localization.T("Idle");
-                    _statusState.ForeColor = _theme.TextMuted;
                     _stopBtn.Enabled = false;
                     ShowClickingIndicator(false);
                     if (_soundOnStopCheck != null && _soundOnStopCheck.Checked) { PlayRunTone(false); }
@@ -12048,13 +13265,13 @@ namespace AutoClicker.UI
                 case EngineState.Paused:
                     _bigStatusLabel.Text = Localization.T("PAUSED");
                     _bigStatusLabel.ForeColor = _theme.WarningText;
-                    _statusState.Text = "\u25CF  " + Localization.T("Paused");
-                    _statusState.ForeColor = _theme.WarningText;
                     _stopBtn.Enabled = true;
                     ShowClickingIndicator(false);
                     break;
             }
 
+            // The status bar's state, dot and colour with it (a macro or a recording outranks the clicker's state there).
+            RefreshStatusState();
             UpdateStartButtonAppearance();
             RefreshStatePill();
             RefreshBusyLock();
@@ -12101,6 +13318,8 @@ namespace AutoClicker.UI
             else if (_player != null && _player.IsPlaying) state = "Playing macro";
             else if (_engine != null && _engine.IsPaused) state = "Paused";
             else if (_engine != null && _engine.IsRunning) state = "Running";
+            // Round 65: the second cursor's spam is a run as well (the status bar says so too).
+            else if (_secondCursor != null && _secondCursor.Spamming) state = "2nd cursor clicking";
             else state = "Idle";
 
             string profile = ActiveProfileName();
@@ -12340,7 +13559,7 @@ namespace AutoClicker.UI
                     // tray notifications switched off it used to play the sound and show nothing.
                     long finishedClicks = Math.Max(0, _statistics.TotalClicks - _runStartClicks);
                     TempoNotify(2000, "Tempo",
-                        Localization.F("Run finished: {0} clicks.", finishedClicks.ToString("N0")),
+                        Localization.F("Run finished: {0} clicks.", finishedClicks.ToString("N0", Localization.NumberCulture)),
                         ToolTipIcon.Info, always: true);
                 }
                 catch { }
@@ -12352,8 +13571,8 @@ namespace AutoClicker.UI
             _stopBtn.Enabled = false;
             _bigStatusLabel.Text = Localization.T("IDLE");
             _bigStatusLabel.ForeColor = _theme.TextMuted;
-            _statusState.Text = "\u25CF  " + Localization.T("Idle");
-            _statusState.ForeColor = _theme.TextMuted;
+            // Idle \u2014 unless a macro took over from the run (it plays on, and the bar says so).
+            RefreshStatusState();
             RefreshStatePill();
 
             // Privacy: when history recording is turned off, a finished run leaves no
@@ -12511,6 +13730,11 @@ namespace AutoClicker.UI
             catch (InvalidOperationException) { /* handle gone */ }
         }
 
+        /// <summary>The last hotkey that reached Tempo, when, and how many have this session (Live debug, round 65).</summary>
+        private HotkeyAction? _lastHotkeyAction;
+        private long _lastHotkeyTick;
+        private int _hotkeyPresses;
+
         private void OnHotkey(string name)
         {
             // The registration name is the HotkeyAction enum value's name.
@@ -12521,6 +13745,11 @@ namespace AutoClicker.UI
 
             // Driving Tempo from the tray is using it: a hidden Tempo worked by its hotkeys never sleeps.
             NoteTempoActivity();
+
+            // For Live debug's "Hotkeys:" line (round 65): which press arrived last, and how many this session.
+            _lastHotkeyAction = action;
+            _lastHotkeyTick = Environment.TickCount64;
+            _hotkeyPresses++;
 
             // Light the row up on the Keybinds tab. "Is my hotkey even reaching Tempo?"
             // was previously unanswerable without just trying the action and watching
@@ -12775,6 +14004,7 @@ namespace AutoClicker.UI
             finally
             {
                 _captionToggleBusy = false;
+                CaptionToggleDone();
             }
         }
 
@@ -12793,7 +14023,11 @@ namespace AutoClicker.UI
             if (CaptionsOff) { return; }
             _captionToggleBusy = true;
             try { SetCaptionsActive(true); }
-            finally { _captionToggleBusy = false; }
+            finally
+            {
+                _captionToggleBusy = false;
+                CaptionToggleDone();
+            }
         }
 
         // The face reader's part of a caption start, for the start-up stall watch.
@@ -12949,6 +14183,7 @@ namespace AutoClicker.UI
                 // Windows mirroring again, and restart speaker numbering at 1.
                 _captionFellBackToWindows = false;
                 _captionUiaFallbackDone = false;
+                ClearCaptionProblem();
                 _speakerTurns.Reset();
                 ResetSpeakerIdentities();
                 _soundKindSinceUtc = DateTime.MinValue;
@@ -12977,6 +14212,16 @@ namespace AutoClicker.UI
                 if (_settings == null || _settings.CaptionSpeakerTurns)
                 {
                     MaybeShowSpeakerNotice();
+                    // The note is a dialog, and messages run while it is up: captions may have been switched off meanwhile, or
+                    // Live Captions turned off in Settings (round 57). Then the start ends here, before anything of it runs.
+                    if (!_captionsActive || CaptionsOff)
+                    {
+                        _captionsActive = false;
+                        StopMediaTitleWatch();
+                        Utils.Logger.Info("[Captions] the start stopped half-way: captions were "
+                                          + (CaptionsOff ? "turned off in Settings" : "switched off") + " while its note was up.");
+                        return;
+                    }
                     try { StartVoiceProfiler(); }
                     catch { }
                     // Sight joins sound (opt-in): the OS face detector watches the
@@ -13023,6 +14268,9 @@ namespace AutoClicker.UI
                 _faceReaderStep = "";
                 StopVoiceProfiler();
                 try { _faceAnalyzer?.Stop(); } catch { }
+                // The models' memory back to Windows once they are freed (round 47).
+                ScheduleCaptionMemoryTrim();
+                _captionMemoryWarned = false;
                 // Captions were turned OFF — make that stick.
                 //
                 // This used to disarm auto-start only when the detector happened to read
@@ -13175,6 +14423,14 @@ namespace AutoClicker.UI
             }
 
             CaptionSource source = _settings != null ? _settings.CaptionSource : CaptionSource.Auto;
+            if (!on) { ClearCaptionProblem(); }
+            // Windows 10 (and Windows 11 before 22H2) has no Live Captions to mirror: a Windows choice runs Tempo's own engine
+            // there (round 47) rather than pressing Win+Ctrl+L at nothing and "waiting for Windows captions" for ever.
+            if (source == CaptionSource.Windows && !Utils.LiveCaptionReader.IsInstalled)
+            {
+                if (on) { Utils.Logger.Info("[Captions] Windows Live Captions isn't on this version of Windows — Tempo's own engine instead."); }
+                source = CaptionSource.Tempo;
+            }
 
             // Auto and Tempo both START with Tempo's own offline engine. The engine
             // auto-falls-back to mirroring Windows if it can't run (see
@@ -13677,6 +14933,16 @@ namespace AutoClicker.UI
         /// </summary>
         private void StartTempoCaptions()
         {
+            // Only inside a caption session, and only while Live Captions is allowed (round 57). Every way into the engine
+            // comes here — a session starting, an engine restart, the speed ladder, a try after a device change, a device
+            // question answered — and one of them, answered after captions had been switched off (or turned off in Settings),
+            // started the engine anyway, with nothing showing it or able to stop it.
+            if (!_captionsActive || CaptionsOff)
+            {
+                Utils.Logger.Info("[Captions] engine start skipped: " + (CaptionsOff
+                    ? "Live Captions is turned off (Settings › Disable features)." : "captions are off."));
+                return;
+            }
             _lastMirroredCaption = "";
             _captionHadAnyText = false;
 
@@ -13684,7 +14950,7 @@ namespace AutoClicker.UI
             // is fixed for the process lifetime, so restarting the Tempo engine now
             // would just load the same starved GPU again — mirror Windows captions
             // until Tempo is restarted.
-            if (_gpuTooSlowThisSession)
+            if (_gpuTooSlowThisSession && Utils.LiveCaptionReader.IsInstalled)
             {
                 Utils.Logger.Info("[Captions] GPU was too slow earlier this session - staying on Windows captions.");
                 FallBackToWindowsCaptions(
@@ -13846,13 +15112,13 @@ namespace AutoClicker.UI
                 // sitting on an error, fall back to mirroring Windows Live Captions
                 // so the user still gets captions. (Only auto-falls-back once per
                 // toggle; guarded by _captionFellBackToWindows.)
-                Utils.Logger.Info("[Captions] No Tempo speech model installed - falling back to Windows captions.");
+                Utils.Logger.Info("[Captions] No Tempo speech model installed.");
                 // The way to a model is the Captions tab's Models\u2026 menu (or Settings \u203a Live Captions).
                 // This sent people to "Settings \u203a Behaviour \u203a Live Captions", which is not a place:
-                // Behaviour and Live Captions are two separate cards.
-                FallBackToWindowsCaptions(
-                    "No offline speech model is installed yet, so Tempo is using Windows Live Captions for now. "
-                    + "Download one with Models\u2026 on the Captions tab to caption fully offline.");
+                // Behaviour and Live Captions are two separate cards. Windows Live Captions stands in where this Windows has it
+                // (OnCaptionStartProblem); Windows 10 has none, and then the Captions tab says what to do (round 47).
+                OnCaptionStartProblem(Utils.TempoTranscriber.StartProblem.NoModel,
+                    Localization.T("No speech model is installed. Download one with Models\u2026 on the Captions tab."));
                 return;
             }
 
@@ -13908,6 +15174,8 @@ namespace AutoClicker.UI
                 {
                     _captionOverlay.SetPending(true);
                 }
+                // Enough memory for this model? Said once per session when not (round 47).
+                WarnIfLowMemoryForModel(modelPath, !Utils.WhisperModelManager.IsStreamingPath(modelPath) && WantGpuCaptionEngine());
                 // The app to hear alone, if one is playing already (round 27); later changes arrive by IsolationChanged.
                 _captionTranscriber.HearOnlyApp(HearOnlyAppPid());
                 _captionTranscriber.Start(modelPath);
@@ -13915,8 +15183,8 @@ namespace AutoClicker.UI
             catch (Exception ex)
             {
                 Utils.Logger.Warn("Could not start Tempo captions: " + ex.Message);
-                FallBackToWindowsCaptions(
-                    "Tempo's own caption engine couldn't start, so it switched to Windows Live Captions.");
+                OnCaptionStartProblem(Utils.TempoTranscriber.StartProblem.EngineFiles,
+                    Localization.F("Couldn't load the speech model: {0}", ex.Message));
             }
         }
 
@@ -14316,6 +15584,7 @@ namespace AutoClicker.UI
                 // A fresh try for the engine the settings name now: the once-per-session fallback may run again.
                 _captionFellBackToWindows = false;
                 _captionUiaFallbackDone = false;
+                ClearCaptionProblem();
                 // The bar's running line and the speaker labeller carry on as they do through the
                 // too-slow ladder's restarts: the labeller keeps its place in that line.
                 StopTempoCaptions();
@@ -14353,6 +15622,13 @@ namespace AutoClicker.UI
         {
             // Only fall back once per session, and only if captions are still on.
             if (_captionFellBackToWindows || !_captionsActive) return;
+            // Nothing to fall back TO on Windows 10 (and Windows 11 before 22H2): the session stays on Tempo's engine, which
+            // says why it can't run (round 47 — it used to "wait for Windows captions" for ever).
+            if (!Utils.LiveCaptionReader.IsInstalled)
+            {
+                Utils.Logger.Info("[Captions] not falling back to Windows Live Captions: this version of Windows doesn't have them.");
+                return;
+            }
             _captionFellBackToWindows = true;
 
             try
@@ -14925,10 +16201,22 @@ namespace AutoClicker.UI
             // stays English — it is what the log keeps and what the problem check below reads.
             string shown = _captionTranscriber?.LastStatusShown;
             if (string.IsNullOrWhiteSpace(shown)) { shown = status; }
+            // Read here, on the engine's thread inside its RaiseStatus, like the text: why a start gave up (round 47).
+            Utils.TempoTranscriber.StartProblem startProblem =
+                _captionTranscriber?.LastStartProblem ?? Utils.TempoTranscriber.StartProblem.None;
+            bool started = status.StartsWith("Tempo Live Captions started", StringComparison.Ordinal);
             UiInvoke(() =>
             {
                 // Not logged again: the engine's RaiseStatus logs every status as it raises it.
-                if (!_captionsActive || _captionHadAnyText) return;
+                if (!_captionsActive) return;
+                if (started) { ClearCaptionProblem(); }
+                // A start that gave up says why itself: acted on by kind, not by the words in it.
+                if (startProblem != Utils.TempoTranscriber.StartProblem.None)
+                {
+                    OnCaptionStartProblem(startProblem, shown);
+                    return;
+                }
+                if (_captionHadAnyText) return;
                 if (_captionOverlay == null || _captionOverlay.IsDisposed) return;
 
                 // A hard problem (missing engine files, can't load model, no audio
@@ -14942,8 +16230,17 @@ namespace AutoClicker.UI
                     status.IndexOf("no speech model", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     status.IndexOf("no audio device", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     status.IndexOf("reinstall", StringComparison.OrdinalIgnoreCase) >= 0;
+                // A running session's audio device gone (unplugged, nothing to replace it): Windows' captions would hear
+                // nothing either — the note stays on the bar and the device's return reconnects (ReconnectCaptionAudio).
+                bool deviceGone = status.IndexOf("audio device", StringComparison.OrdinalIgnoreCase) >= 0
+                                  || status.IndexOf("no speaker/playback device", StringComparison.OrdinalIgnoreCase) >= 0
+                                  || status.IndexOf("No microphone", StringComparison.OrdinalIgnoreCase) >= 0;
 
-                if (isProblem)
+                if (isProblem && deviceGone)
+                {
+                    _captionOverlay.SetNote(shown);
+                }
+                else if (isProblem)
                 {
                     // Tempo's own engine hit a hard wall (missing engine files, can't
                     // load the model, no audio device). Don't leave the user stuck:
@@ -14978,6 +16275,13 @@ namespace AutoClicker.UI
         /// </summary>
         private void StartCaptionMirror()
         {
+            // The same rule as Tempo's own engine (StartTempoCaptions): only inside a session, only while allowed.
+            if (!_captionsActive || CaptionsOff)
+            {
+                Utils.Logger.Info("[Captions] mirroring Windows' captions skipped: " + (CaptionsOff
+                    ? "Live Captions is turned off (Settings › Disable features)." : "captions are off."));
+                return;
+            }
             _lastMirroredCaption = "";
             _captionMirrorMisses = 0;
             _captionHadAnyText = false;
@@ -15863,6 +17167,13 @@ namespace AutoClicker.UI
                 // for off. Always start from a clean slate.
                 StopCaptionVerifyTimer();
 
+                // No Live Captions on this Windows (Windows 10, Windows 11 before 22H2): no Win+Ctrl+L at nothing (round 47).
+                if (wantOn && !Utils.LiveCaptionReader.IsInstalled)
+                {
+                    Utils.Logger.Info("[Captions] Windows Live Captions isn't on this version of Windows; no toggle sent.");
+                    return;
+                }
+
                 if (_captionReader == null)
                 {
                     _captionReader = new Utils.LiveCaptionReader();
@@ -16338,6 +17649,11 @@ namespace AutoClicker.UI
 
             // Settings → Disable features names each feature's keys: as they are bound now.
             RefreshFeatureTexts();
+
+            // Round 58: anti-AFK steers clear of a key Tempo binds bare (its press would fire that hotkey too), but it heard of
+            // the bindings only when anti-AFK itself was switched or its interval changed. Bind a Tempo action to F13 with it
+            // on, and every key press it gave a Roblox client fired that action as well. Now it chooses its key again here.
+            ApplyAntiAfkSettings();
         }
 
         /// <summary>
@@ -16778,7 +18094,7 @@ namespace AutoClicker.UI
                     ? p.ManualPreciseIntervalMs
                     : p.GetBaseIntervalMilliseconds();
                 double cps = intervalMs > 0 ? 1000.0 / intervalMs : 0;
-                return Localization.F("Starting: {0} · {1} CPS", what, cps.ToString("0.#"));
+                return Localization.F("Starting: {0} · {1} CPS", what, cps.ToString("0.#", Localization.NumberCulture));
             }
             catch
             {
@@ -17015,6 +18331,7 @@ namespace AutoClicker.UI
                     && ((DateTime.UtcNow - _selfClickGuard.LastBlockedUtc).TotalMilliseconds < 1500
                         || (heldBackTick != 0 && Environment.TickCount64 - heldBackTick < 1500));
                 string heldShortcut = selfBlocked ? null : ShortcutHeldBackText();
+                if (_statusNote != null && Environment.TickCount64 >= _statusNoteUntil) { _statusNote = null; }
                 if (selfBlocked)
                 {
                     text = Localization.T("Tempo's own window is under the pointer — its clicks there are ignored");
@@ -17026,6 +18343,12 @@ namespace AutoClicker.UI
                     text = Localization.F("{0} was held back: while Tempo runs, only its keybinds work", heldShortcut);
                     brief = Localization.F("{0} was held back", heldShortcut);
                 }
+                else if (_statusNote != null)
+                {
+                    // A one-off note, for its few seconds (ShowStatusNote).
+                    text = _statusNote;
+                    brief = _statusNote;
+                }
                 else if (_recorder != null && _recorder.IsRecording)
                 {
                     string rhk = "";
@@ -17036,8 +18359,8 @@ namespace AutoClicker.UI
                     }
                     // Translated, every line of this bar: it was the one English strip left
                     // along the bottom of an otherwise translated window.
-                    text = Localization.F("\u25CF Recording \u2014 {0} steps", _recordedStepCount.ToString("N0")) + rhk;
-                    brief = Localization.F("\u25CF Recording \u2014 {0} steps", _recordedStepCount.ToString("N0"));
+                    text = Localization.F("\u25CF Recording \u2014 {0} steps", _recordedStepCount.ToString("N0", Localization.NumberCulture)) + rhk;
+                    brief = Localization.F("\u25CF Recording \u2014 {0} steps", _recordedStepCount.ToString("N0", Localization.NumberCulture));
                 }
                 else if (_player != null && _player.IsPlaying)
                 {
@@ -17082,11 +18405,11 @@ namespace AutoClicker.UI
                             double eff = _engine.EffectiveClicksPerSecond;
                             if (eff >= 1)
                             {
-                                rate = " \u00b7 " + ((long)Math.Round(eff)).ToString("N0") + " CPS";
+                                rate = " \u00b7 " + ((long)Math.Round(eff)).ToString("N0", Localization.NumberCulture) + " CPS";
                             }
                             else if (eff > 0)
                             {
-                                rate = " \u00b7 " + eff.ToString("0.0") + " CPS";
+                                rate = " \u00b7 " + eff.ToString("0.0", Localization.NumberCulture) + " CPS";
                             }
                         }
                         string timeLeft = "";
@@ -17099,8 +18422,8 @@ namespace AutoClicker.UI
                         }
                         else if (_lastRunTargetClicks > 0)
                         {
-                            timeLeft = " \u00b7 " + _engine.RunClicks.ToString("N0") +
-                                       " / " + _lastRunTargetClicks.ToString("N0");
+                            timeLeft = " \u00b7 " + _engine.RunClicks.ToString("N0", Localization.NumberCulture) +
+                                       " / " + _lastRunTargetClicks.ToString("N0", Localization.NumberCulture);
                         }
                         string verb = runMode == ClickMode.HoldToClick
                             ? Localization.T("Clicking (hold)")
@@ -17212,6 +18535,169 @@ namespace AutoClicker.UI
         }
 
         /// <summary>
+        /// The state at the left of the status bar — always the truth, with its dot and its colour (round 62): ● Recording macro,
+        /// ● Playing macro, ● Running, ● Paused, ● Idle.
+        ///
+        /// Nine places wrote into this one label: the macro's start and end, a recording's, and one-off notes ("Interval: 50 ms",
+        /// "Added point at (412, 300)", "Anti-freeze on", "Window position reset.", "Session goal reached"). None put the dot back
+        /// or the colour, and nothing took a note away again: after a macro the bar read a grey "Idle" with no dot, a clicker
+        /// running when its interval was changed lost its green "● Running" to "Interval: 50 ms" until the run ended, and a
+        /// theme change left the word in the old palette. The notes go to the middle of the bar now (<see cref="ShowStatusNote"/>).
+        /// </summary>
+        private void RefreshStatusState()
+        {
+            if (_statusState == null || _theme == null) { return; }
+            try
+            {
+                string word;
+                Color colour;
+                bool spam = false;
+                EngineState state = _engine != null ? _engine.State : EngineState.Idle;
+                if (_recorder != null && _recorder.IsRecording)
+                {
+                    word = Localization.T("Recording macro");
+                    colour = _theme.DangerText;
+                }
+                else if (_player != null && _player.IsPlaying)
+                {
+                    word = Localization.T("Playing macro");
+                    colour = _theme.AccentText;
+                }
+                else if (state == EngineState.Running)
+                {
+                    word = Localization.T("Running");
+                    colour = _theme.SuccessText;
+                }
+                else if (state == EngineState.Paused)
+                {
+                    word = Localization.T("Paused");
+                    colour = _theme.WarningText;
+                }
+                else if (_secondCursor != null && _secondCursor.Spamming)
+                {
+                    // Round 65: the second cursor's spam-clicking is a run too. The bar said "Idle" all through it — the
+                    // one place that is on show with a game in front — and its clicks are posted, so nothing else shows.
+                    bool held = !string.IsNullOrEmpty(_secondCursor.SpamPausedReason);
+                    word = Localization.T(held ? "2nd cursor held back" : "2nd cursor clicking");
+                    colour = held ? _theme.WarningText : _theme.AccentText;
+                    spam = true;
+                }
+                else
+                {
+                    word = Localization.T("Idle");
+                    colour = _theme.TextMuted;
+                }
+                string text = "●  " + word;
+                if (!string.Equals(_statusState.Text, text, StringComparison.Ordinal)) { _statusState.Text = text; }
+                SetStatusColor(_statusState, colour);
+                // While it spams, the state's tip says where, at what and how many — and what stops it.
+                string tip = spam ? SpamStatusTip() : _statusStateTip;
+                if (tip != null && !string.Equals(_statusState.ToolTipText, tip, StringComparison.Ordinal)) { _statusState.ToolTipText = tip; }
+                _statusShowsSpam = spam;
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("RefreshStatusState", ex); }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        [System.Runtime.InteropServices.DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+        /// <summary>
+        /// The scale of the screen the window is on, as that screen is set (0 when it can't be read). Asked with the thread
+        /// per-monitor aware for the moment: to a system-aware caller Windows answers with the sign-in scale for every screen.
+        /// </summary>
+        private int ScreenDpiOfWindow()
+        {
+            if (!IsHandleCreated) { return 0; }
+            IntPtr was = IntPtr.Zero;
+            try
+            {
+                was = SetThreadDpiAwarenessContext((IntPtr)(-4));   // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+                IntPtr monitor = MonitorFromWindow(Handle, 2);       // MONITOR_DEFAULTTONEAREST
+                return monitor != IntPtr.Zero && GetDpiForMonitor(monitor, 0 /* MDT_EFFECTIVE_DPI */, out uint dx, out _) == 0 ? (int)dx : 0;
+            }
+            catch { return 0; }
+            finally
+            {
+                if (was != IntPtr.Zero) { try { SetThreadDpiAwarenessContext(was); } catch { } }
+            }
+        }
+
+        /// <summary>
+        /// Live debug's "  Status bar:" line: its width, the step that made room (the hint's gaps, the profile's word, the
+        /// counters' words, RAM's decimals, a point of type, the figures' words), the figures set aside, whether the hint shows
+        /// its whole sentence, and anything drawn past the bar's edge (StatusStrip draws items that don't fit past it).
+        /// </summary>
+        private void AppendStatusBarStats(System.Text.StringBuilder sb)
+        {
+            if (_statusStrip == null) { return; }
+            int width = _statusStrip.DisplayRectangle.Width;
+            sb.Append("  Status bar: ").Append(width).Append(" px · step ").Append(_statusStage).Append(" of ").Append(StatusStageCount);
+            string[] steps = { "everything whole", "the hint's gaps tightened", "the profile's word left off", "the counters' words left off",
+                               "RAM without decimals", "a point smaller type", "the figures' words left off" };
+            if (_statusStage >= 0 && _statusStage < steps.Length) { sb.Append(" (").Append(steps[_statusStage]).Append(')'); }
+            var aside = new System.Collections.Generic.List<string>();
+            if (_statusCpu != null && !_statusCpu.Available) { aside.Add("CPU"); }
+            if (_statusRam != null && !_statusRam.Available) { aside.Add("RAM"); }
+            if (_statusUptime != null && !_statusUptime.Available) { aside.Add("uptime"); }
+            sb.Append(aside.Count == 0 ? " · every figure shown" : " · set aside: " + string.Join(", ", aside) + " (in the CPU tip)");
+            if (_statusHint != null)
+            {
+                string brief = (_statusHint.Tag as StatusSegment)?.Short;
+                const TextFormatFlags measure = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+                int whole = TextRenderer.MeasureText(_statusHint.Text ?? "", _statusHint.Font, Size.Empty, measure).Width;
+                sb.Append(" · the hint ").Append(_statusHint.Width).Append(" px: ")
+                  .Append(whole <= _statusHint.Width ? "its whole sentence"
+                          : !string.IsNullOrEmpty(brief) ? "its short form (\"" + brief + "\")" : "cut");
+            }
+            var past = new System.Collections.Generic.List<string>();
+            foreach (ToolStripItem item in _statusStrip.Items)
+            {
+                if (item.Available && item.Visible && item.Bounds.Right > _statusStrip.DisplayRectangle.Right + 1) { past.Add(item.Name.Length > 0 ? item.Name : item.Text); }
+            }
+            if (past.Count > 0) { sb.Append("  ⚠ drawn past the bar's edge: ").Append(string.Join(", ", past)); }
+            if (_statusShowsSpam) { sb.Append(" · state: the second cursor's spam"); }
+            sb.AppendLine();
+        }
+
+        /// <summary>The state segment shows the second cursor's spam-clicking (kept fresh by the 200 ms refresh).</summary>
+        private bool _statusShowsSpam;
+
+        /// <summary>The state segment's usual tip (WireStatusBarShortcuts), put back when the spam ends.</summary>
+        private string _statusStateTip;
+
+        /// <summary>"The second cursor is clicking at (812, 440) on Roblox — 1,204 clicks. Held back: …" for the state's tip.</summary>
+        private string SpamStatusTip()
+        {
+            if (_secondCursor == null) { return _statusStateTip; }
+            string target = _secondCursor.SpamTargetName;
+            string clicks = _secondCursor.SpamClickCount.ToString("N0", Localization.NumberCulture);
+            string text = Localization.F("The second cursor is spam-clicking at ({0}, {1}) on {2} — {3} click(s) so far.",
+                _secondCursor.X, _secondCursor.Y, string.IsNullOrEmpty(target) ? "…" : target, clicks);
+            string held = _secondCursor.SpamPausedReason;
+            if (!string.IsNullOrEmpty(held)) { text += "\n" + Localization.F("Held back: {0}", Localization.T(held)); }
+            text += "\n" + Localization.T("Right-click the second cursor, or press its spam hotkey, to stop it.");
+            return TipStyle.Wrap(text);
+        }
+
+        /// <summary>What a one-off note says, and until when (Environment.TickCount64) — see <see cref="ShowStatusNote"/>.</summary>
+        private string _statusNote;
+        private long _statusNoteUntil;
+
+        /// <summary>
+        /// A one-off note — "Window position reset.", "Added point at (412, 300)", "Session goal reached" — in the middle of the
+        /// status bar for a few seconds, then the usual hint again. These used to overwrite the state at the left and stay
+        /// there until something else changed it (see <see cref="RefreshStatusState"/>).
+        /// </summary>
+        private void ShowStatusNote(string text, int ms = 4000)
+        {
+            if (string.IsNullOrEmpty(text)) { return; }
+            _statusNote = text;
+            _statusNoteUntil = Environment.TickCount64 + Math.Max(500, ms);
+            UpdateStatusHint();
+        }
+
+        /// <summary>
         /// What Tempo is costing right now: its CPU share, its working set, and how long
         /// it has been running.
         ///
@@ -17229,15 +18715,31 @@ namespace AutoClicker.UI
         /// nothing. That also means the CPU figure covers only the interval since the
         /// last VISIBLE sample, which is what the reader is looking at.
         /// </summary>
-        private void UpdateResourceReadout(bool windowShowing)
+        private void UpdateResourceReadout(bool windowShowing) => UpdateResourceReadout(windowShowing, true);
+
+        /// <summary>When the figures were last read (round 62: their pace follows whether anyone is at the window).</summary>
+        private DateTime _resourceSampledUtc = DateTime.MinValue;
+
+        /// <summary>The 200 ms tick's count, for the figures that change once a second while nobody is at the window.</summary>
+        private long _statusTicks;
+
+        private void UpdateResourceReadout(bool windowShowing, bool lookedAt)
         {
             if (_statusCpu == null || !windowShowing) { return; }
             try
             {
                 DateTime now = DateTime.UtcNow;
                 if (now < _resourceNextSampleUtc) { return; }
+                // Every second while someone is at the window; every five while it sits behind another one (round 62) — and at
+                // once when they come back to it, from the last reading's time rather than a schedule made while they were away.
+                if (!lookedAt && _resourceSampledUtc != DateTime.MinValue && now - _resourceSampledUtc < TimeSpan.FromSeconds(5)
+                    && now >= _resourceSampledUtc)
+                {
+                    return;
+                }
                 bool first = _resourceNextSampleUtc == DateTime.MinValue;
                 _resourceNextSampleUtc = now.AddSeconds(1);
+                _resourceSampledUtc = now;
 
                 // Precise: counted in CPU cycles, so the second decimal is measured, not made up (see
                 // CpuMonitor — process CPU time only moves in 15.625 ms ticks, ~0.1% of a 16-core PC).
@@ -17307,7 +18809,16 @@ namespace AutoClicker.UI
                 bool running = _engine != null && _engine.IsRunning;
                 if (!running)
                 {
-                    if (_statusProgress.Visible) _statusProgress.Visible = false;
+                    // A playing macro's progress, from every tab (round 62) — the bar only ever showed a clicker run's.
+                    string macro = MacroProgressForStatusBar();
+                    if (macro == null)
+                    {
+                        if (_statusProgress.Visible) _statusProgress.Visible = false;
+                        return;
+                    }
+                    SetStatusColor(_statusProgress, _theme.AccentText);
+                    if (!_statusProgress.Visible) _statusProgress.Visible = true;
+                    if (_statusProgress.Text != macro) _statusProgress.Text = macro;
                     return;
                 }
 
@@ -17321,7 +18832,7 @@ namespace AutoClicker.UI
                     long done = _engine.RunClicks;
                     if (done > target) done = target;
                     int pct = (int)Math.Round(100.0 * done / target);
-                    text = $"\u25B8 {done:N0} / {target:N0}  ({pct}%)";
+                    text = string.Create(Localization.NumberCulture, $"\u25B8 {done:N0} / {target:N0}  ({pct}%)");
                     // Time left from how fast the run has really been going, in the same unit as
                     // the target: PRESSES. The live CPS counts clicks \u2014 twice as many for a double
                     // click \u2014 so dividing presses left by it claimed half the real time (a quarter
@@ -17390,7 +18901,7 @@ namespace AutoClicker.UI
                 }
                 if (_repeatCountRadio != null && _repeatCountRadio.Checked && _repeatCountNum != null)
                 {
-                    s += " \u00b7 \u00d7" + ((int)_repeatCountNum.Value).ToString("N0");
+                    s += " \u00b7 \u00d7" + ((int)_repeatCountNum.Value).ToString("N0", Localization.NumberCulture);
                 }
                 else if (_repeatDurationRadio != null && _repeatDurationRadio.Checked && _repeatDurationNum != null)
                 {
@@ -17444,6 +18955,9 @@ namespace AutoClicker.UI
             // regardless, because the overlay can be visible while the main window is in
             // the tray during a click run.
             bool windowShowing = Visible && WindowState != FormWindowState.Minimized;
+            // The second cursor's spam: held back and let go again by itself (its window gone, a button down…), its
+            // click count growing — the state segment follows it (round 65). Nothing to do when it is not spamming.
+            if (_statusShowsSpam || (_secondCursor != null && _secondCursor.Spamming)) { RefreshStatusState(); }
             // On screen in the main window or in a window of its own (MainForm.TabWindows.cs).
             bool onStatsTab = _statsPage != null && IsPageShowing(_statsPage);
             UpdateClickerHealthHold(windowShowing);
@@ -17464,15 +18978,26 @@ namespace AutoClicker.UI
             // idle: ~103% of one CPU core with a wallpaper against ~13% without, and
             // ~15% when minimised, which is what proved it was paint-driven. A saturated
             // UI thread is why dragging and the notification animation stuttered.
+            // Round 62: whether anyone is at the window — it is in front, or the pointer is over one of Tempo's. When not (Tempo on
+            // a second screen while a game is played, the usual case during a run), the bar's figures change once a second instead
+            // of five times, and Tempo's CPU / RAM / uptime every five seconds: each change repaints the bar, for nobody. The
+            // clicking overlay, which IS looked at then, keeps its pace.
+            bool lookedAt = windowShowing && UserAtTempo();
+            _statusTicks++;
+            bool countersDue = lookedAt || _statusTicks % 5 == 0;
+
             // Through SetCounterText: shown with their words, or without them when the bar needs the room (round 40).
-            SetCounterText(_statusClicks,
-                Utils.Localization.T("Clicks:") + " " + _statistics.SessionClicks.ToString("N0"));
-            SetCounterText(_statusCps,
-                Utils.Localization.T("CPS:") + $" {_statistics.GetCurrentCps():0.0}");
-            SetCounterText(_statusPeak,
-                Utils.Localization.T("Peak:") + $" {_statistics.PeakClicksPerSecond:0.0}");
-            SetCounterText(_statusElapsed,
-                Utils.Localization.T("Time:") + " " + FormatDuration(_statistics.GetElapsed()));
+            if (countersDue)
+            {
+                SetCounterText(_statusClicks,
+                    Utils.Localization.T("Clicks:") + " " + _statistics.SessionClicks.ToString("N0", Localization.NumberCulture));
+                SetCounterText(_statusCps,
+                    Utils.Localization.T("CPS:") + " " + _statistics.GetCurrentCps().ToString("0.0", Localization.NumberCulture));
+                SetCounterText(_statusPeak,
+                    Utils.Localization.T("Peak:") + " " + _statistics.PeakClicksPerSecond.ToString("0.0", Localization.NumberCulture));
+                SetCounterText(_statusElapsed,
+                    Utils.Localization.T("Time:") + " " + FormatDuration(_statistics.GetElapsed()));
+            }
 
             // Dimmed until the session has actually recorded something. On a fresh
             // launch these four read "0 · 0.0 · 0.0 · 00:00", which is four figures'
@@ -17487,7 +19012,7 @@ namespace AutoClicker.UI
             SetStatusColor(_statusPeak, counters);
             SetStatusColor(_statusElapsed, counters);
 
-            UpdateResourceReadout(windowShowing);
+            UpdateResourceReadout(windowShowing, lookedAt);
 
             // A safety net for the shortcut guard: a run ending by a road that skips RefreshBusyLock must
             // not leave the Windows key held back. Costs nothing while the state is unchanged.
@@ -17513,11 +19038,11 @@ namespace AutoClicker.UI
             UpdateStatusProgress();
 
             // Prominent live rate next to the big status word, only while clicking.
-            // Same rule: assigning the same string still repaints.
-            if (_liveCpsLabel != null)
+            // Same rule: assigning the same string still repaints. At the bar's pace (round 62: once a second unattended).
+            if (_liveCpsLabel != null && (countersDue || _liveCpsLabel.Text.Length == 0))
             {
                 string live = (_engine != null && _engine.IsRunning && !_engine.IsPaused)
-                    ? $"{_statistics.GetCurrentCps():0.0} CPS"
+                    ? _statistics.GetCurrentCps().ToString("0.0", Localization.NumberCulture) + " CPS"
                     : string.Empty;
                 if (!string.Equals(_liveCpsLabel.Text, live, StringComparison.Ordinal))
                 {
@@ -17813,9 +19338,11 @@ namespace AutoClicker.UI
             long themePassStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             _themeStages.Clear();
             _themeStageMark = themePassStarted;
+            var doing = UiStallWatch.Doing("applying the theme to every page");
             try { ApplyThemeToEverythingCore(); }
             finally
             {
+                doing.Dispose();
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - themePassStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 _themePassLastMs = ms;
                 _themePasses++;
@@ -17880,6 +19407,8 @@ namespace AutoClicker.UI
             // The Keybinds fields' colours mean something too — a clash red, a risky key amber, an empty one dimmed —
             // and the pass above set every text box back to the plain input colours until the next edit.
             HighlightConflicts();
+            // …and so do its dimmed rows: keys a turned-off feature let go of (round 65).
+            RefreshKeybindFeatureMarks();
             ThemeStage("tab windows' pages and keybinds");
 
             // Re-apply accent colours to the primary action buttons.
@@ -18222,6 +19751,7 @@ HookSystemEvents();
 
             // Writes down any time the window stops answering, and what was clicked just before it:
             // "not responding for some users" could never be seen on the machine it was fixed on.
+            UiStallWatch.Context = StallContext;
             UiStallWatch.Start(this);
 
             // MinimumSize is not covered by the one-time autoscale.
@@ -18692,8 +20222,100 @@ HookSystemEvents();
                 // OnFormClosing is far longer than that — so this is where the state that
                 // must survive a reboot actually gets written.
                 Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
+                // Round 45: the log says when the PC slept or Windows was locked, and for how long. A tester's five silent
+                // hours could have been either — nothing in the log told them apart from Tempo simply having nothing to say.
+                Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeLogged;
+                Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitchLogged;
+                // Round 50: started while Windows is locked (a restart while the user is away) — no lock event will come.
+                if (Utils.GamePresence.SessionLocked() == true)
+                {
+                    _sessionLocked = true;
+                    Utils.Logger.Info("[Session] Tempo started while Windows is locked: notification cards wait for the unlock.");
+                }
+                System.Threading.Interlocked.Exchange(ref _sessionAskedTicks, Environment.TickCount64);
             }
             catch (Exception ex) { Utils.Logger.Swallow("HookSystemEvents", ex); }
+        }
+
+        private DateTime _sleptAtUtc = DateTime.MinValue, _lockedAtUtc = DateTime.MinValue;
+        /// <summary>Windows is locked now (SessionSwitch, any thread): the notification centre holds its cards (round 50).</summary>
+        private volatile bool _sessionLocked;
+        /// <summary>When Windows' own session state was last asked (Environment.TickCount64); a lock or unlock event counts.</summary>
+        private long _sessionAskedTicks;
+
+        /// <summary>
+        /// Windows is locked now, for the notification centre (UI thread). The lock and unlock events set it at once;
+        /// Windows' own session state is asked again at most every 5 s, so a lock or unlock whose event never arrived is
+        /// noticed anyway — one lost unlock event would otherwise send every card to the history until a restart.
+        /// </summary>
+        private bool SessionLockedNow()
+        {
+            long now = Environment.TickCount64;
+            if (now - System.Threading.Interlocked.Read(ref _sessionAskedTicks) >= 5000)
+            {
+                System.Threading.Interlocked.Exchange(ref _sessionAskedTicks, now);
+                bool? windows = Utils.GamePresence.SessionLocked();
+                if (windows.HasValue && windows.Value != _sessionLocked)
+                {
+                    _sessionLocked = windows.Value;
+                    _lockedAtUtc = windows.Value ? DateTime.UtcNow : DateTime.MinValue;
+                    Utils.Logger.Info("[Session] Windows is " + (windows.Value ? "locked" : "unlocked") + " — its "
+                                      + (windows.Value ? "lock" : "unlock") + " event never reached Tempo; Windows' own session state says so.");
+                }
+            }
+            return _sessionLocked;
+        }
+
+        /// <summary>Sleep and wake, in the log (any thread: it only logs).</summary>
+        private void OnPowerModeLogged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            try
+            {
+                if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
+                {
+                    _sleptAtUtc = DateTime.UtcNow;
+                    Utils.Logger.Info("[Power] the PC is going to sleep.");
+                }
+                else if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+                {
+                    Utils.Logger.Info("[Power] the PC woke up" + (_sleptAtUtc != DateTime.MinValue
+                        ? " after " + DurationForLog(DateTime.UtcNow - _sleptAtUtc) + " asleep." : "."));
+                    _sleptAtUtc = DateTime.MinValue;
+                }
+            }
+            catch { /* only a log line */ }
+        }
+
+        /// <summary>Windows locked and unlocked, in the log (any thread: it only logs).</summary>
+        private void OnSessionSwitchLogged(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            try
+            {
+                if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock)
+                {
+                    _lockedAtUtc = DateTime.UtcNow;
+                    _sessionLocked = true;
+                    System.Threading.Interlocked.Exchange(ref _sessionAskedTicks, Environment.TickCount64);
+                    Utils.Logger.Info("[Session] Windows locked: nothing can press a key in another window until it is unlocked.");
+                }
+                else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock)
+                {
+                    _sessionLocked = false;
+                    System.Threading.Interlocked.Exchange(ref _sessionAskedTicks, Environment.TickCount64);
+                    Utils.Logger.Info("[Session] Windows unlocked" + (_lockedAtUtc != DateTime.MinValue
+                        ? " after " + DurationForLog(DateTime.UtcNow - _lockedAtUtc) + "." : "."));
+                    _lockedAtUtc = DateTime.MinValue;
+                }
+            }
+            catch { /* only a log line */ }
+        }
+
+        /// <summary>"2 h 05 min", "12 min", "40 s".</summary>
+        private static string DurationForLog(TimeSpan t)
+        {
+            if (t.TotalMinutes < 1) { return Math.Max(0, (int)t.TotalSeconds) + " s"; }
+            if (t.TotalHours < 1) { return (int)t.TotalMinutes + " min"; }
+            return (int)t.TotalHours + " h " + t.Minutes.ToString("00", System.Globalization.CultureInfo.InvariantCulture) + " min";
         }
 
         /// <summary>
@@ -20163,6 +21785,8 @@ HookSystemEvents();
 
                 base.SetVisibleCore(false);
                 MarkStartupReady();   // up, in the tray: a second launch from now on gets its answer at once
+                // Round 62: the start page's windows made while Tempo sits here, so the first open is not where they are made.
+                ScheduleTrayPrep();
 
                 // OnShown never fires for a suppressed tray start, so dismiss the splash
                 // here (it would otherwise linger until its safety timeout) and open the
@@ -20188,6 +21812,7 @@ HookSystemEvents();
                     // layout repair either.
                     HookSystemEvents();
                     // And the note-taker for "not responding" (see UiStallWatch).
+                    UiStallWatch.Context = StallContext;
                     UiStallWatch.Start(this);
                     // And the integrity check, for the same reason. A launch-at-sign-in
                     // that goes straight to the tray is the launch most likely to follow
@@ -21301,6 +22926,8 @@ HookSystemEvents();
             try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
             try { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
             try { Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
+            try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeLogged; } catch { }
+            try { Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitchLogged; } catch { }
             UnhookVaultSessionEvents();
             // A static event holds its subscribers alive; let go of this window on the way out.
             try { Utils.NotificationHistory.Changed -= OnNotificationHistoryChanged; } catch { }

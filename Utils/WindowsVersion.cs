@@ -61,6 +61,13 @@ namespace AutoClicker.Utils
         /// <summary>True on Windows 11 or newer.</summary>
         public static bool IsWindows11OrNewer => Build >= FirstWindows11Build;
 
+        /// <summary>
+        /// Windows has "Do not disturb" (Windows 11 22H2, build 22621, and later; Settings › System › Notifications). Before it
+        /// — Windows 10 and Windows 11 21H2 — the same switch is "Focus assist" on a page of its own (ms-settings:quiethours),
+        /// and "turn on Do not disturb" pointed Windows 10 users at nothing (round 47).
+        /// </summary>
+        public static bool HasDoNotDisturb => Build >= 22621;
+
         /// <summary>How well Tempo supports the Windows it is running on.</summary>
         public static Support Status
         {

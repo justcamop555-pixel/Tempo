@@ -394,6 +394,26 @@ namespace AutoClicker.Utils
             catch (Exception ex) { Logger.Swallow("AppActivator.RunOnSta", ex); }
         }
 
+        /// <summary>
+        /// Opens Windows' own notification centre (Action Center on Windows 10, the notification list on Windows 11) — where a
+        /// notification's real buttons are when an app won't take a press from Tempo's card (round 47). "ms-actioncenter:" is
+        /// Windows' own address for it on both.
+        /// </summary>
+        internal static void OpenNotificationCentre(string why)
+        {
+            try
+            {
+                if (OpenNotificationCentreForTest != null) { OpenNotificationCentreForTest(why); return; }
+                AllowForeground();
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-actioncenter:") { UseShellExecute = true });
+                Logger.Info("[Notify] opened Windows' notification centre: " + why + ".");
+            }
+            catch (Exception ex) { Logger.Swallow("OpenNotificationCentre", ex); }
+        }
+
+        /// <summary>Test seam: a harness never opens Windows' notification centre on the user's screen.</summary>
+        internal static Action<string> OpenNotificationCentreForTest;
+
         private static string SchemeOf(string address)
         {
             int colon = (address ?? "").IndexOf(':');
@@ -446,6 +466,9 @@ namespace AutoClicker.Utils
                             bool ok = ToastActivator.Activate(clsid, aumid, args, out string error);
                             Logger.Info("[Notify] button \"" + label + "\" → " + (ok ? "handed to " + who + "'s own notification handler"
                                                                                       : who + "'s handler failed (" + error + ")"));
+                            // Not taken (round 47): the press is not lost — Windows' notification centre opens, where the
+                            // notification still is (one with buttons keeps Windows' copy) with its real button.
+                            if (!ok) { OpenNotificationCentre("the button \"" + label + "\" couldn't be handed to " + who); }
                         });
                     };
                 }

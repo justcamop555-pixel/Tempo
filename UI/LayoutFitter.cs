@@ -1083,7 +1083,9 @@ namespace AutoClicker.UI
             int n = 0;
             foreach (ToolStripItem item in items)
             {
-                n += CheckShown(owner, item.Text);
+                // A status bar item can show the user's own words — the profile's name (MainForm.ShowProfileNameInStatus
+                // declares it on the strip): "New Profile" there is a name, not untranslated English (round 65).
+                n += CheckShown(owner, WithoutUserText(owner, item.Text));
                 if (item is ToolStripDropDownItem dd && dd.HasDropDownItems) { n += CheckMenu(owner, dd.DropDownItems); }
             }
             return n;
@@ -1467,6 +1469,10 @@ namespace AutoClicker.UI
                             // caption above it, beside a button row (Keybinds' "Interval step"), is a column of its own.
                             if (gap < 0 || gap > RowGapPx || downShared * 4 < Math.Min(a.Height, b.Height) * 3) { continue; }
                             if (!IsRowField(kids[i]) || !IsRowField(kids[k])) { continue; }
+                            // A control at least twice as tall as the one beside it is a block spanning rows, not its row
+                            // partner: the point editor's "Pick…" button stands beside both the X and the Y box on purpose
+                            // (the round-65 dialog scan called it misaligned with each).
+                            if (Math.Max(a.Height, b.Height) >= Math.Min(a.Height, b.Height) * 2) { continue; }
                             // Twice the centres, to stay in whole pixels.
                             int centres = Math.Abs((a.Top + a.Bottom) - (b.Top + b.Bottom));
                             if (centres <= CentreSlackPx * 2) { continue; }

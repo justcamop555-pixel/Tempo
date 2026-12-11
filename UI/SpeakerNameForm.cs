@@ -90,6 +90,10 @@ namespace AutoClicker.UI
             {
                 var clear = UiFactory.Button("Use the number", 18, 144, 130, 30);
                 UiFactory.FitToText96(clear, 130, 16);
+                // Which number? (round 51: no tip said.)
+                var tips = new ToolTip();
+                FormClosed += (s, e) => tips.Dispose();
+                TipStyle.Set(tips, clear, Utils.Localization.T("Take the name away: this speaker is called by their number again."));
                 clear.Click += (s, e) =>
                 {
                     Value = "";

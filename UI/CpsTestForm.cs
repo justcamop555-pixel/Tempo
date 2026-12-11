@@ -985,7 +985,7 @@ namespace AutoClicker.UI
             _chart.SetValues(s.PerSecond.Select(v => (long)v).ToList(), SecondLabels(s.Seconds));
 
             const string none = "–";
-            _statValues[0].Text = s.Cps.ToString("0.0") + " CPS";
+            _statValues[0].Text = s.Cps.ToString("0.0", Utils.Localization.NumberCulture) + " CPS";
             _statValues[1].Text = s.Hits > 0
                 ? Utils.Localization.F(keys ? "{0} presses" : "{0} clicks", s.BestSecond)
                 : none;

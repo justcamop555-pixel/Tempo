@@ -691,9 +691,37 @@ namespace AutoClicker.UI
         {
             _repeats++;
             _remainingMs = Math.Max(_remainingMs, dwellMs);
-            if (_phase == Phase.Out) { EnterPhase(Phase.Dwell); }
+            // Caught sliding away: back in from where it is (round 50). Straight to Dwell snapped it back into place but
+            // left it as faded as the slide-out had made it, for its whole new time on screen.
+            if (_phase == Phase.Out) { EnterPhase(Phase.In); }
             Invalidate();
         }
+
+        /// <summary>
+        /// While this says so, the countdown stands still (round 50: Windows locked — nobody can see the card, so its time
+        /// must not run out unseen). Null = never.
+        /// </summary>
+        internal Func<bool> PausedWhen { get; set; }
+
+        private bool PausedNow()
+        {
+            Func<bool> p = PausedWhen;
+            if (p == null) { return false; }
+            try { return p(); } catch { return false; }
+        }
+
+        /// <summary>The pointer is on the card (it is being read): the centre leaves it be.</summary>
+        internal bool IsHovered => _hovered || _menuOpen;
+
+        /// <summary>Sliding away already.</summary>
+        internal bool Leaving => _phase == Phase.Out;
+
+        /// <summary>What the card says, for the history when the centre clears it (round 50).</summary>
+        internal string AppName => _appName;
+        internal string TitleText => _title;
+        internal string BodyText => _body;
+        internal ToastKind KindOf => _kind;
+        internal Utils.NotificationExtras ExtrasOf => _extras;
 
         /// <summary>The "×3" marker, or empty for a card that has only arrived once.</summary>
         private string RepeatBadge => _repeats > 1 ? "  ×" + _repeats : "";
@@ -959,7 +987,7 @@ namespace AutoClicker.UI
                     // mouse is over the MENU, not the card, so _hovered alone would let the
                     // card slide away underneath the choice being made. A card kept up until
                     // dismissed (a reminder, a call) has no countdown at all.
-                    if (!_hovered && !_menuOpen && !StaysUntilDismissed)
+                    if (!_hovered && !_menuOpen && !StaysUntilDismissed && !PausedNow())
                     {
                         // Count down by REAL elapsed time. Subtracting the timer's
                         // nominal interval assumed every tick arrived exactly on

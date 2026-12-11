@@ -328,6 +328,63 @@ namespace AutoClicker.Utils
         private volatile float _lastPrintCos = float.NaN;
         private volatile string _lastPrintVerdict;
 
+        // ── Two at once, and a second look before a new voice (round 48, 2026-11-29) ──────────────────────
+        //
+        // The user, of a YouTube reaction video ("Speaker 1 voice + face, Speaker 2 face, Speakers 3 and 4 voice, +1" for
+        // two people): "fix the two voices at once too … new speakers join fast". Measured (scratchpad/voiceoverlap): a
+        // print of two voices at once is not "between" them — it is a worn copy of the louder one, its cosine to that voice
+        // 0.18–0.33 at the 5 % mark for a 1.2 s look at the same level, under the 0.25 a new voice is minted at. One such
+        // look minted a voice of its own. But two looks in a row of ONE person agree (0.51–0.57 at the 5 % mark, median
+        // 0.65), two looks of two people at once mostly do not (median 0.37–0.39, 95 % 0.48–0.55): so a new voice is now
+        // minted only when a SECOND look, of later voice, also matches nobody known and agrees with the first
+        // (PendingAgree). The first is held as a candidate meanwhile (a later stretch can confirm it: a newcomer's second
+        // phrase); a look that disagrees becomes the candidate; a candidate is forgotten after 30 s.
+        //
+        // And the hand-over at a short pause: a video's person stops, the reactor answers 0.4 s later — under the 0.5 s
+        // that ends a stretch — and the answer was filed under the video's voice until the newest 1.6 s had plainly left it
+        // twice (2.4 s and more): whole comments named as the other person. Now the voice after each short pause inside a
+        // named stretch is looked at once it is 1.2 s long, alone — not mixed with the words before the pause — and the
+        // stretch is cut at the pause when that voice is plainly not the named one, or plainly another known voice.
+        //
+        // Measured on those mixes made rougher like real recordings (per phrase ±3 % speed, tone, echo, level, noise): a
+        // voice minted for moments of two at once in 3 of 11 scenes before, in none after; talk named right in comments the
+        // reactor makes with the video paused 0 → 30 % (David over Mark), 29 → 36 % (over Zira). The cost: a NEW person is
+        // named ~1.2 s later the first time they talk (voiceflip "named right after" 1.35 → 2.56 s); after that as fast as
+        // before. (Tried and dropped: a known other voice plainly louder inside a stretch counting as a hand-over — it never
+        // helped and once cost the reactor 17 points.)
+        // For the harnesses: what the print logic did, as it happens (folds, refusals).
+        internal static Action<string> TraceForTest;
+        internal static bool MintNeedsSecondLook = true;
+        internal static double PendingAgree = 0.45;
+        internal static bool PauseHandOver = true;
+        // A stretch's print is folded into its voice only when it agrees at least this much (was PrintDiffer + 0.10 = 0.35).
+        // A man named as another similar man at 0.43–0.47 was folded into him, and the two became one voice in a minute.
+        internal static double FoldAtLeast = 0.50;
+        // A stretch's print is folded into its voice only when the print itself said whose it is (named or confirmed by it):
+        // an early pitch/timbre name left "unsure" — two at once, a newcomer not minted yet — pulled the voice toward them.
+        internal static bool FoldOnlyChecked = true;
+        private const int PendingKeepSamples = VoicePrint.SampleRate * 30;
+        // Candidates held at once: two newcomers taking turns replaced each other's before either could be confirmed.
+        private const int MaxCandidates = 3;
+        private sealed class Candidate
+        {
+            public float[] Print;   // its look's print
+            public int Seg;         // the segment (serial) the look was taken in
+            public int EndAbs;      // where the look's audio ended (absolute, in that segment's audio)
+            public long Clock;      // when (the stream clock)
+        }
+        private readonly List<Candidate> _candidates = new List<Candidate>();
+        private long _clock;                  // samples of the stream processed
+        private int _segSerial;               // a new one each time the segment's audio starts again
+        private int _pauseLookedAbs = -1;     // the pause (its voice's absolute audio start) last looked behind
+        private volatile int _pendingHeld, _pendingConfirmed, _pauseSplits;
+
+        /// <summary>For Live debug and the harnesses: new-voice candidates held for a second look, and those confirmed.</summary>
+        public int PrintPendingHeld => _pendingHeld;
+        public int PrintPendingConfirmed => _pendingConfirmed;
+        /// <summary>For Live debug and the harnesses: stretches cut at a short pause (a hand-over there).</summary>
+        public int PrintPauseSplits => _pauseSplits;
+
         /// <summary>
         /// The voice-fingerprint model to use (null = none; the matcher is the pitch and timbre one of before). The host
         /// loads it off the UI thread and disposes it after <see cref="Stop"/>. Safe from any thread.
@@ -538,6 +595,7 @@ namespace AutoClicker.Utils
             // A fresh session starts with fresh voices — old profiles would otherwise
             // mislabel a completely different video's speakers.
             _profiles.Clear();
+            _candidates.Clear();
             _pending.Clear();
             ClearSegmentAudio();
             _segPitch.Clear();
@@ -632,6 +690,7 @@ namespace AutoClicker.Utils
                 {
                     _forgetRequested = false;
                     _profiles.Clear();
+                    _candidates.Clear();
                     ClearSegmentAudio();
                     _segPitch.Clear();
                     _segZcr.Clear();
@@ -820,6 +879,7 @@ namespace AutoClicker.Utils
             }
             double rms = Math.Sqrt(sq / win);
             double frameSec = (win / 2.0) / _rate;   // hop duration
+            _clock += win / 2;
 
             // The frame as an array: YIN below reads every sample a few hundred times, and a List
             // indexer on that path is measurably slower than an array.
@@ -1153,7 +1213,10 @@ namespace AutoClicker.Utils
                 return;
             }
 
-            // Inside a named stretch: the newest 1.6 s against the named voice.
+            // Inside a named stretch: first the voice after its latest short pause, alone (a hand-over there, round 48)...
+            if (PauseHandOver && named.Print != null && LookBehindPause(model, named)) { return; }
+
+            // ...then the newest 1.6 s against the named voice.
             int w = Math.Min(_segAudio.Count, PrintWindowSamples);
             float[] recent = TakePrint(model, _segAudio.Count - w, w);
             if (recent == null) { return; }
@@ -1190,6 +1253,125 @@ namespace AutoClicker.Utils
             _segAudioSincePrint = PrintEverySamples;   // the new part's own look at once
         }
 
+        /// <summary>
+        /// The hand-over at a short pause (round 48, see PauseHandOver): the newest pause inside the named stretch with 1.2 s of
+        /// voice after it, looked at once — that voice alone against the named one. Cuts the stretch at the pause when it is
+        /// plainly not the named voice, or plainly another known one. True when it cut.
+        /// </summary>
+        private bool LookBehindPause(VoicePrint model, Profile named)
+        {
+            for (int k = _pauses.Count - 1; k >= 0; k--)
+            {
+                int p = _pauses[k];
+                if (p < FastClassifyFrames || p >= _segPitchAudio.Count) { continue; }
+                int startAbs = _segPitchAudio[p];
+                int start = startAbs - _segAudioDropped;
+                if (start <= 0) { continue; }
+                int after = _segAudio.Count - start;
+                if (after < PrintMinSamples) { continue; }          // too little behind this one yet: an older pause may have enough
+                if (startAbs == _pauseLookedAbs) { return false; }  // the newest pause with enough behind it: looked at already
+                _pauseLookedAbs = startAbs;
+                int n = Math.Min(after, PrintClassifySamples);
+                float[] e = TakePrint(model, start, n);
+                if (e == null) { return false; }
+                float cn = VoicePrint.Cosine(e, named.Print);
+                int other = NearestByPrint(e, _segProfileIdx, out float oc, out int _, out float _);
+                bool toKnown = other >= 0 && oc >= PrintSame && oc - cn >= PrintMargin;
+                bool left = cn <= DifferBar(n);
+                if (!toKnown && !left) { return false; }
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                _lastPrintCos = cn;
+                _lastPrintVerdict = "voice " + (_segProfileIdx + 1) + " stopped at a pause (cosine " + cn.ToString("0.00", ci) + ")"
+                                    + (toKnown ? " — voice " + (other + 1) + " at " + oc.ToString("0.00", ci) : "") + " — split";
+                SplitSegmentAt(p);
+                _printSplits++;
+                _pauseSplits++;
+                _segAudioSincePrint = PrintEverySamples;   // the new part's own look at once
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A new voice only on a second look (round 48, see MintNeedsSecondLook): -1 = held (the look is the candidate now, or
+        /// the second look is not ready yet); 0 = confirmed — mint, from <paramref name="e"/> (both looks folded); &gt; 0 = the
+        /// later voice is plainly that known voice (1-based).
+        /// </summary>
+        private int ConfirmNewVoice(ref float[] e, int printSamples)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            int endAbs = _segAudioDropped + _segAudio.Count;
+            _candidates.RemoveAll(c => _clock - c.Clock > PendingKeepSamples);
+            // This stretch's own candidate: its second look is of the voice AFTER that look's — a look overlapping the first
+            // agrees with it whatever it is.
+            Candidate here = _candidates.Find(c => c.Seg == _segSerial);
+            float[] later = null;
+            if (here != null)
+            {
+                int from = Math.Max(0, here.EndAbs - _segAudioDropped);
+                int len = _segAudio.Count - from;
+                if (len >= PrintMinSamples)
+                {
+                    int n = Math.Min(len, PrintClassifySamples);
+                    later = TakePrint(_voicePrint, _segAudio.Count - n, n);
+                    if (later != null)
+                    {
+                        int known = NearestByPrint(later, -1, out float kc, out int ks, out float ksc);
+                        if (known >= 0 && kc >= PrintSame && (ks < 0 || kc - ksc >= PrintMargin))
+                        {
+                            _candidates.Remove(here);
+                            _lastPrintVerdict = "voice " + (known + 1) + " after all (cosine " + kc.ToString("0.00", ci) + ")";
+                            return known + 1;
+                        }
+                        if (known >= 0 && kc > DifferBar(n))
+                        {
+                            _lastPrintVerdict = "someone new? — the second look is near voice " + (known + 1) + " (" + kc.ToString("0.00", ci) + ")";
+                            return -1;
+                        }
+                    }
+                }
+            }
+            // The candidate this agrees with best: this stretch's own (by its later voice), or an earlier stretch's (by this look).
+            Candidate best = null;
+            float bestAgree = -2f;
+            float[] bestSecond = null;
+            foreach (Candidate c in _candidates)
+            {
+                float[] second = c == here ? later : e;
+                if (second == null) { continue; }
+                float a = VoicePrint.Cosine(second, c.Print);
+                if (a > bestAgree) { bestAgree = a; best = c; bestSecond = second; }
+            }
+            if (best != null && bestAgree >= PendingAgree)
+            {
+                e = VoicePrint.Fold(best.Print, 1, bestSecond);
+                _candidates.Remove(best);
+                _pendingConfirmed++;
+                TraceForTest?.Invoke("second look agrees " + bestAgree.ToString("0.00", ci) + (best == here ? " (same stretch)" : " (an earlier stretch's)"));
+                return 0;
+            }
+            if (here != null && later == null)
+            {
+                _lastPrintVerdict = "someone new? — waiting for the second look";
+                return -1;
+            }
+            // Nobody it agrees with: this stretch's newest voice is its candidate now.
+            if (here != null) { _candidates.Remove(here); }
+            HoldCandidate(later ?? e, endAbs, best == null ? "someone new? — a second look decides"
+                                              : "someone new? — no earlier look agrees (best " + bestAgree.ToString("0.00", ci) + "); a second look decides");
+            return -1;
+        }
+
+        private void HoldCandidate(float[] e, int endAbs, string verdict)
+        {
+            if (_candidates.Count >= MaxCandidates) { _candidates.RemoveAt(0); }   // the oldest
+            _candidates.Add(new Candidate { Print = (float[])e.Clone(), Seg = _segSerial, EndAbs = endAbs, Clock = _clock });
+            _pendingHeld++;
+            _lastPrintVerdict = verdict;
+            // The second look of this stretch when 1.2 s of voice has come after this one (not at the next 0.8 s).
+            _segAudioSincePrint = PrintEverySamples - PrintMinSamples;
+        }
+
         /// <summary>The first voiced frame of the segment whose audio begins at or after <paramref name="absPos"/>.</summary>
         private int FirstVoicedFrameFrom(int absPos)
         {
@@ -1213,7 +1395,7 @@ namespace AutoClicker.Utils
                 for (int i = 0; i < splitAt && i < _segZcr.Count; i++) { headZcr += _segZcr[i]; }
                 UpdateProfile(_segProfileIdx, Median(head), headZcr / splitAt, Spread(head));
                 FoldTimbre(_segProfileIdx, splitAt);
-                if (splitAt < _segPitchAudio.Count)
+                if (splitAt < _segPitchAudio.Count && (_segPrintChecked || !FoldOnlyChecked))
                 {
                     int headEnd = _segPitchAudio[splitAt] - _segAudioDropped;
                     int n = Math.Min(headEnd, PrintFoldSamples);
@@ -1246,7 +1428,9 @@ namespace AutoClicker.Utils
                 p.PrintN = 1;
                 return;
             }
-            if (VoicePrint.Cosine(e, p.Print) < PrintDiffer + 0.10) { return; }
+            float c = VoicePrint.Cosine(e, p.Print);
+            TraceForTest?.Invoke("fold into voice " + (idx + 1) + ": cosine " + c.ToString("0.00") + (c < FoldAtLeast ? " — refused" : ""));
+            if (c < FoldAtLeast) { return; }
             p.Print = VoicePrint.Fold(p.Print, p.PrintN, e);
             p.PrintN++;
         }
@@ -1287,6 +1471,13 @@ namespace AutoClicker.Utils
                     _lastPrintVerdict = "voice " + (i + 1) + " (no print of its own yet — by its sound)";
                     return i + 1;
                 }
+            }
+            // Nobody known — on this look. A new voice needs a second, agreeing one (round 48: two at once looked like this).
+            if (MintNeedsSecondLook)
+            {
+                int verdict = ConfirmNewVoice(ref e, printSamples);
+                if (verdict < 0) { return 0; }
+                if (verdict > 0) { return verdict; }
             }
             if (_profiles.Count >= MaxProfiles)
             {
@@ -1884,8 +2075,9 @@ namespace AutoClicker.Utils
             {
                 UpdateProfile(_segProfileIdx, MedianPitch(), _segZcrSum / Math.Max(1, _segPitch.Count), PitchSpread());
                 FoldTimbre(_segProfileIdx, _segTimbre.Count);
-                // And its print (up to the last 4 s of it), when it agrees with the voice's own (FoldPrint).
-                if (PrintsActive && _segAudio.Count >= PrintMinSamples)
+                // And its print (up to the last 4 s of it), when it agrees with the voice's own (FoldPrint) — and a print said
+                // whose the stretch is (FoldOnlyChecked).
+                if (PrintsActive && _segAudio.Count >= PrintMinSamples && (_segPrintChecked || !FoldOnlyChecked))
                 {
                     int n = Math.Min(_segAudio.Count, PrintFoldSamples);
                     FoldPrint(_segProfileIdx, TakePrint(_voicePrint, _segAudio.Count - n, n));
@@ -1920,6 +2112,9 @@ namespace AutoClicker.Utils
             _segPrint = null;
             _printStrikes = 0;
             _segPrintChecked = false;
+            // Positions in the segment's audio start again from 0: a held candidate's are of an earlier stretch now.
+            _segSerial++;
+            _pauseLookedAbs = -1;
         }
 
         /// <summary>
@@ -1957,7 +2152,9 @@ namespace AutoClicker.Utils
                 {
                     sb.Append(_printsTaken).Append(" taken (").Append(LastPrintMs).Append(" ms the last)")
                       .Append(" · ").Append(_printMints).Append(" voice(s) minted, ").Append(_printSplits).Append(" split(s), ")
-                      .Append(_printCorrections).Append(" correction(s), ").Append(_printVetoes).Append(" veto(es)");
+                      .Append(_printCorrections).Append(" correction(s), ").Append(_printVetoes).Append(" veto(es)")
+                      .Append(" · new voices held for a second look ").Append(_pendingHeld).Append(" (").Append(_pendingConfirmed).Append(" confirmed)")
+                      .Append(" · cut at a pause ").Append(_pauseSplits);
                     string verdict = _lastPrintVerdict;
                     if (verdict != null) { sb.Append(" · last: ").Append(verdict); }
                 }

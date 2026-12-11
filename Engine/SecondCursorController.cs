@@ -307,7 +307,11 @@ namespace AutoClicker.Engine
             // A gentle 2 s re-assert keeps it above them without the z-order churn that
             // would bother a fullscreen game's presentation.
             _topKeeper = new System.Windows.Forms.Timer { Interval = 2000 };
-            _topKeeper.Tick += (s, e) => { if (_enabled) { _overlay.KeepOnTop(); } };
+            _topKeeper.Tick += (s, e) =>
+            {
+                if (_enabled) { _overlay.KeepOnTop(); }
+                CheckHookAlive();
+            };
             // A monitor unplugged or rearranged can leave the parked spot on no screen at all:
             // the marker invisible, and any spam clicking into nothing.
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -2166,8 +2170,67 @@ namespace AutoClicker.Engine
             _hook = null;
         }
 
+        // ── A hook Windows took away (round 47) ─────────────────────────────────────────────────────────────────────────
+        //
+        // "Performance issues for second cursor; some rare that app is not responding". The hook runs on the window's thread:
+        // while that thread is held up (the [stall] lines testers' logs carry: 1.5–3.5 s), every mouse movement of the whole
+        // PC waits on it, and once one waits past LowLevelHooksTimeout Windows REMOVES the hook without a word — the second
+        // cursor then stops answering until Tempo restarts. HookHealth times only the work inside a callback, so it never saw
+        // a callback that was never called. Every 2 s (the top-keeper's tick): the pointer moved, but the hook heard nothing
+        // since the last look — twice in a row — then the hook is put back.
+
+        private long _hookEventTick;          // Environment.TickCount64 of the last event the hook received
+        private long _hookCheckedTick;
+        private NativeMethods.POINT _hookCheckPoint;
+        private bool _hookCheckHasPoint;
+        private int _hookSilentStrikes;
+        private int _hookReinstalls;
+
+        /// <summary>For tests and Live debug: how often the hook was put back after Windows took it.</summary>
+        internal int HookReinstalls => _hookReinstalls;
+
+        /// <summary>Test seam: the pointer position the watchdog reads (null: Windows').</summary>
+        internal Func<(int X, int Y)?> CursorForTest;
+
+        private void CheckHookAlive()
+        {
+            if (_hook == null) { _hookCheckHasPoint = false; _hookSilentStrikes = 0; return; }
+            NativeMethods.POINT p;
+            if (CursorForTest != null)
+            {
+                (int X, int Y)? t = CursorForTest();
+                if (!t.HasValue) { return; }
+                p = new NativeMethods.POINT { X = t.Value.X, Y = t.Value.Y };
+            }
+            else if (!NativeMethods.GetCursorPos(out p)) { return; }
+            long now = Environment.TickCount64;
+            bool moved = _hookCheckHasPoint && (Math.Abs(p.X - _hookCheckPoint.X) > 2 || Math.Abs(p.Y - _hookCheckPoint.Y) > 2);
+            bool heard = System.Threading.Interlocked.Read(ref _hookEventTick) > _hookCheckedTick;
+            _hookCheckPoint = p;
+            _hookCheckHasPoint = true;
+            _hookCheckedTick = now;
+            // The pointer can move without a hook event when Tempo itself places it (SetCursorPos): one such look is a
+            // strike, not a verdict.
+            if (moved && !heard) { _hookSilentStrikes++; } else { _hookSilentStrikes = 0; }
+            if (_hookSilentStrikes < 2) { return; }
+            _hookSilentStrikes = 0;
+            _hookReinstalls++;
+            Logger.Warn("[2nd cursor] the mouse hook stopped receiving movement (Windows removes a hook that waited too long, "
+                        + "e.g. while Tempo's window was busy) — installed again (" + _hookReinstalls + " this session).");
+            if (ReinstallHookForTest != null) { ReinstallHookForTest(); return; }
+            StopHook();
+            StartHook();
+        }
+
+        /// <summary>Test seam: a harness never installs a real low-level hook on a thread that doesn't pump messages.</summary>
+        internal Action ReinstallHookForTest;
+
+        /// <summary>Test seam: as if the hook had received an event now.</summary>
+        internal void NoteHookEventForTest() => System.Threading.Interlocked.Exchange(ref _hookEventTick, Environment.TickCount64);
+
         private void OnHookMouse(object sender, MouseHookEventArgs e)
         {
+            System.Threading.Interlocked.Exchange(ref _hookEventTick, Environment.TickCount64);
             // Everything under here runs inside the low-level hook: input it asks for is queued (SendInOrder).
             _hookDepth++;
             try { OnHookMouseInside(e); }

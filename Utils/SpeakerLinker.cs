@@ -259,6 +259,24 @@ namespace AutoClicker.Utils
                     }
                     else if (voiceLabel != linked)
                     {
+                        // A speaker only ever HEARD — no face of its own — whose voice this face plainly talks with: one person
+                        // numbered twice (round 48, a reaction video: "Speaker 2 face, Speaker 3 voice" for the reactor, whose
+                        // face got a speaker of its own while the profiler still filed their voice under the video's). The
+                        // voice joins the face's speaker, and the heard-only one goes when nothing else is under it.
+                        if (IsStrong(face) && TopVoice(face, out int top, out _, out _) && top == e.ActiveVoice
+                            && _speakers.TryGetValue(voiceLabel, out SpeakerInfo heard) && !heard.HasFace)
+                        {
+                            _voiceLabel[e.ActiveVoice] = linked;
+                            Info(linked, utc).HasVoice = true;
+                            if (!_voiceLabel.ContainsValue(voiceLabel) && !_faceLabel.ContainsValue(voiceLabel))
+                            {
+                                if (heard.LastHeardUtc > Info(linked, utc).LastHeardUtc) { Info(linked, utc).LastHeardUtc = heard.LastHeardUtc; }
+                                _speakers.Remove(voiceLabel);
+                            }
+                            _rejoins++;
+                            why = "face → Speaker " + linked + " (voice " + e.ActiveVoice + " joined it from Speaker " + voiceLabel + ", heard only)";
+                            return linked;
+                        }
                         _overrides++;
                         why = "face → Speaker " + linked + " (sight overrides voice " + e.ActiveVoice + ")";
                         return linked;

@@ -151,6 +151,7 @@ namespace AutoClicker.UI
                     if (what == null) { continue; }
                     put++;
                     found?.Add(what);
+                    Noted(what);
                 }
                 catch (Exception ex) { Utils.Logger.Swallow("ScrollSkins.Audit", ex); }
             }
@@ -172,13 +173,50 @@ namespace AutoClicker.UI
                         cover.Dispose();
                         if (!shown) { continue; }
                         put++;
-                        found?.Add((cover.VerticalBar ? "an upright" : "a sideways") + " bar cover no skin has any more, at "
-                                   + was.X + "," + was.Y + " " + was.Width + "x" + was.Height + " — taken away");
+                        string what = (cover.VerticalBar ? "an upright" : "a sideways") + " bar cover no skin has any more, at "
+                                      + was.X + "," + was.Y + " " + was.Width + "x" + was.Height + " — taken away";
+                        found?.Add(what);
+                        Noted(what);
                     }
                 }
             }
             catch (Exception ex) { Utils.Logger.Swallow("ScrollSkins.Audit leftovers", ex); }
             return put;
+        }
+
+        /// <summary>How many things the cover audit has put right this session, in every window that runs it (Live debug).</summary>
+        internal static int AuditRepairs { get; private set; }
+
+        /// <summary>The audit's last finding, and when (Environment.TickCount64): null before the first.</summary>
+        internal static string LastAuditFinding { get; private set; }
+        internal static long LastAuditTick { get; private set; }
+
+        private static void Noted(string what)
+        {
+            AuditRepairs++;
+            LastAuditFinding = what;
+            LastAuditTick = Environment.TickCount64;
+        }
+
+        /// <summary>How many controls have Tempo's scroll bars, and how many covers are on show now (Live debug). UI thread.</summary>
+        internal static void Count(out int skins, out int shown)
+        {
+            skins = 0;
+            shown = 0;
+            var live = new List<ScrollSkin>();
+            lock (_all)
+            {
+                for (int i = _all.Count - 1; i >= 0; i--)
+                {
+                    if (_all[i].TryGetTarget(out ScrollSkin s) && !s.IsDead) { live.Add(s); }
+                    else { _all.RemoveAt(i); }
+                }
+            }
+            foreach (ScrollSkin s in live)
+            {
+                skins++;
+                try { shown += s.ShownCovers; } catch { }
+            }
         }
 
         /// <summary>The skin covering <paramref name="combo"/>'s open list, or null.</summary>
@@ -507,6 +545,9 @@ namespace AutoClicker.UI
             v = ScrollBarState.Read(hwnd, true);
             h = ScrollBarState.Read(hwnd, false);
         }
+
+        /// <summary>How many of this skin's covers are on show now (Live debug's count).</summary>
+        internal int ShownCovers => _dead ? 0 : (Shows(true) ? 1 : 0) + (Shows(false) ? 1 : 0);
 
         /// <summary>Whether the cover over the vertical/horizontal bar is on show.</summary>
         private bool Shows(bool vertical)

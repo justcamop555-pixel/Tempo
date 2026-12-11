@@ -34,7 +34,7 @@ namespace AutoClicker.Engine
         public static bool FullSpeed { get { lock (Sync) { return _fullSpeed; } } }
 
         /// <summary>What was asked of Windows, for Live debug.</summary>
-        public static string Describe() { lock (Sync) { return _state; } }
+        public static string Describe() { lock (Sync) { return _state + _awakeState; } }
 
         /// <summary>
         /// Full speed on (something runs) or off (nothing does). Idempotent and cheap while unchanged, so it
@@ -146,6 +146,106 @@ namespace AutoClicker.Engine
         private static void EndTimer()
         {
             try { NativeMethods.timeEndPeriod(1); } catch { }
+        }
+
+        // ── the PC kept awake through a run (round 61) ──────────────────────────────────────────────
+        //
+        // Windows' sleep timer counts keyboard and mouse input. A run in front keeps resetting it (its own clicks and keys
+        // are input), but clicks sent to a window in the background are not, and neither is a macro's long wait: a PC
+        // that went to sleep in the middle of an AFK run ended it, and nothing said why. So while the clicker runs or a
+        // macro plays, Tempo asks Windows not to sleep — a power request, listed under Tempo with its reason in
+        // "powercfg /requests"; the screen is left to its own timer — and lets go the moment nothing runs. A request,
+        // not SetThreadExecutionState: that one belongs to the thread that made it and ends with it.
+
+        private static IntPtr _awakeRequest;
+        private static bool _awake;
+        private static string _awakeState = "";
+
+        /// <summary>Test seam: stands in for the power request (a harness must not keep the PC awake). Tempo never sets it.</summary>
+        internal static Func<bool, bool> KeepAwakeForTest;
+
+        /// <summary>True while Windows is asked to keep the PC awake for a run.</summary>
+        public static bool KeepingAwake { get { lock (Sync) { return _awake; } } }
+
+        /// <summary>
+        /// Keeps the PC awake (a clicker run or a macro is going) or lets it sleep again. Idempotent and cheap while unchanged.
+        /// </summary>
+        public static void SetKeepAwake(bool keep, string what)
+        {
+            lock (Sync)
+            {
+                if (keep == _awake) { return; }
+                bool ok;
+                if (KeepAwakeForTest != null) { ok = KeepAwakeForTest(keep); }
+                else { ok = keep ? RequestAwake() : ReleaseAwake(); }
+                if (!ok && keep)
+                {
+                    Logger.InfoIfChanged("perf.awake", "[perf] Windows refused to keep the PC awake for the run (" + what + ").");
+                    return;
+                }
+                _awake = keep;
+                _awakeState = keep ? ", the PC kept awake (" + what + ")" : "";
+                // A key each, as SetRunning's: each line reaches the file once a session, Live debug sees every one.
+                if (keep)
+                {
+                    Logger.InfoIfChanged("perf.awake.on", "[perf] keeping the PC awake while " + what
+                                         + " — Windows' sleep timer doesn't count clicks sent to a window in the background.");
+                }
+                else
+                {
+                    Logger.InfoIfChanged("perf.awake.off", "[perf] the PC may sleep again: nothing runs.");
+                }
+            }
+        }
+
+        /// <summary>", the PC kept awake (the clicker runs)" while it is, "" otherwise — for Live debug.</summary>
+        public static string DescribeAwake() { lock (Sync) { return _awakeState; } }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct REASON_CONTEXT
+        {
+            public uint Version;
+            public uint Flags;
+            [MarshalAs(UnmanagedType.LPWStr)] public string SimpleReasonString;
+        }
+
+        private const uint POWER_REQUEST_CONTEXT_VERSION = 0;
+        private const uint POWER_REQUEST_CONTEXT_SIMPLE_STRING = 0x1;
+        private const int PowerRequestSystemRequired = 1;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr PowerCreateRequest(ref REASON_CONTEXT context);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool PowerSetRequest(IntPtr request, int type);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool PowerClearRequest(IntPtr request, int type);
+
+        private static bool RequestAwake()
+        {
+            try
+            {
+                if (_awakeRequest == IntPtr.Zero || _awakeRequest == new IntPtr(-1))
+                {
+                    var reason = new REASON_CONTEXT
+                    {
+                        Version = POWER_REQUEST_CONTEXT_VERSION,
+                        Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                        SimpleReasonString = "Tempo: a clicker run or a macro is playing"
+                    };
+                    _awakeRequest = PowerCreateRequest(ref reason);
+                    if (_awakeRequest == IntPtr.Zero || _awakeRequest == new IntPtr(-1)) { _awakeRequest = IntPtr.Zero; return false; }
+                }
+                return PowerSetRequest(_awakeRequest, PowerRequestSystemRequired);
+            }
+            catch { return false; }
+        }
+
+        private static bool ReleaseAwake()
+        {
+            try { return _awakeRequest == IntPtr.Zero || PowerClearRequest(_awakeRequest, PowerRequestSystemRequired); }
+            catch { return true; }
         }
     }
 }

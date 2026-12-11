@@ -302,7 +302,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.Move) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayOverlayMoveItem.Click += (s, e) => TrayAction("Move overlays", ToggleOverlayMoveMode);
+            _trayOverlayMoveItem.Click += (s, e) => TrayAction(s, "Move overlays", ToggleOverlayMoveMode);
 
             // The same switch as Settings' "Show on-screen overlay while running", and kept in step with
             // it: Save Settings writes that checkbox back, and would otherwise undo a change made here.
@@ -312,7 +312,7 @@ namespace AutoClicker.UI
                 Tag = new TrayItemStyle(TrayGlyph.Badge) { Toggle = true },
                 ShortcutKeyDisplayString = TrayItemStyle.SwitchRoom
             };
-            _trayOverlayShowItem.Click += (s, e) => TrayAction("Show overlay", () =>
+            _trayOverlayShowItem.Click += (s, e) => TrayAction(s, "Show overlay", () =>
             {
                 if (_settings == null) { return; }
                 _settings.ShowClickingIndicator = !_settings.ShowClickingIndicator;
@@ -329,13 +329,13 @@ namespace AutoClicker.UI
             {
                 int p = pct;
                 var item = new ToolStripMenuItem(Localization.F("{0}%", p)) { Tag = new TrayItemStyle(TrayGlyph.Dot) };
-                item.Click += (s, e) => TrayAction("Overlay opacity", () => SetOverlayOpacity(p));
+                item.Click += (s, e) => TrayAction(s, "Overlay opacity", () => SetOverlayOpacity(p));
                 _trayOverlayOpacityItem.DropDownItems.Add(item);
             }
 
             _trayOverlayResetItem = new ToolStripMenuItem(Localization.T("Default places"))
             { Tag = new TrayItemStyle(TrayGlyph.Refresh) };
-            _trayOverlayResetItem.Click += (s, e) => TrayAction("Overlay places", ResetOverlayPlaces);
+            _trayOverlayResetItem.Click += (s, e) => TrayAction(s, "Overlay places", ResetOverlayPlaces);
 
             _trayOverlaysItem.DropDownItems.Add(_trayOverlayMoveItem);
             _trayOverlaysItem.DropDownItems.Add(_trayOverlayShowItem);

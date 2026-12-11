@@ -218,14 +218,23 @@ namespace AutoClicker.UI
             favItem.Click += (s, e) => WithMenuProfile(ToggleProfileFavorite);
             _profileCardMenu.Items.Add(favItem);
             _profileCardMenu.Items.Add(new ToolStripSeparator());
+            // What the less obvious items do (round 51: the menu had no tips). A drop-down shows none unless told to.
+            _profileCardMenu.ShowItemToolTips = true;
+            TipStyle.Apply(_profileCardMenu);
             _profileCardMenu.Items.Add(Localization.T("Edit details…"), null,
-                (s, e) => WithMenuProfile(OnProfileLibEdit));
+                (s, e) => WithMenuProfile(OnProfileLibEdit)).ToolTipText =
+                Localization.T("Its name, description, icon, category and colour tag.");
             _profileCardMenu.Items.Add(Localization.T("Duplicate"), null,
-                (s, e) => WithMenuProfile(OnProfileLibDuplicate));
+                (s, e) => WithMenuProfile(OnProfileLibDuplicate)).ToolTipText =
+                Localization.T("Make a copy of the selected profile as it was last saved. Save first to include your changes.");
             _profileCardMenu.Items.Add(Localization.T("Export…"), null,
-                (s, e) => WithMenuProfile(OnProfileLibExport));
+                (s, e) => WithMenuProfile(OnProfileLibExport)).ToolTipText =
+                Localization.T("Save this profile to a file, to back it up or use it on another PC.");
             _profileCardMenu.Items.Add(new ToolStripSeparator());
-            var deleteItem = new ToolStripMenuItem(Localization.T("Delete"));
+            var deleteItem = new ToolStripMenuItem(Localization.T("Delete"))
+            {
+                ToolTipText = Localization.T("Delete the selected profile. You can restore it from the recycle bin on the Profiles tab.")
+            };
             deleteItem.Click += (s, e) => WithMenuProfile(OnProfileLibDelete);
             _profileCardMenu.Items.Add(deleteItem);
 

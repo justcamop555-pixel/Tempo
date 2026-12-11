@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -53,6 +54,9 @@ namespace AutoClicker.Utils
         private const int QUNS_QUIET_TIME = 6;           // quiet hours / Focus Assist / DND
         private const int QUNS_APP = 7;                  // a fullscreen Store app
 
+        /// <summary>For the tests: a hold reason to report (non-null = hold), instead of asking Windows.</summary>
+        internal static Func<string> HoldForTest;
+
         /// <summary>
         /// True when a card must NOT be put on screen right now, with a reason.
         ///
@@ -71,9 +75,6 @@ namespace AutoClicker.Utils
         /// here would break the feature the user turned it on for. The fullscreen and
         /// presentation states carry no such ambiguity.
         /// </summary>
-        /// <summary>For the tests: a hold reason to report (non-null = hold), instead of asking Windows.</summary>
-        internal static Func<string> HoldForTest;
-
         public static bool ShouldHoldNotifications(out string reason)
         {
             reason = null;
@@ -127,6 +128,62 @@ namespace AutoClicker.Utils
             catch { return false; }
         }
 
+        /// <summary>A screen saver is up, the PC is locked, or another user's session is in front (SHQueryUserNotificationState).</summary>
+        private const int QUNS_NOT_PRESENT = 1;
+
+        /// <summary>
+        /// Round 57: whether Windows is holding its OWN notifications back right now — a toast or tray balloon raised now
+        /// would not pop up, it goes straight to Windows' notification centre — and why. For Tempo's notifications while its
+        /// own cards are switched off, which go through Windows: the history then says they were missed. Do not disturb
+        /// counts here (it hides Windows' pop-ups), though it does not hold Tempo's cards (see ShouldHoldNotifications).
+        /// </summary>
+        public static bool WindowsHoldsPopUps(out string reason)
+        {
+            if (ShouldHoldNotifications(out reason)) { return true; }
+            reason = null;
+            if (HoldForTest != null) { return false; }   // the tests decide the screen
+            try
+            {
+                if (SHQueryUserNotificationState(out int st) != 0) { return false; }
+                if (st == QUNS_QUIET_TIME) { reason = "Do not disturb was on"; return true; }
+                if (st == QUNS_NOT_PRESENT) { reason = "Windows was locked"; return true; }
+            }
+            catch { }
+            return false;
+        }
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        private static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
+
+        /// <summary>
+        /// Windows' own answer to "is this session locked?" (round 50): true locked, false unlocked, null when Windows
+        /// won't say. Tempo goes by the lock and unlock EVENTS; this backs them up — a Tempo started while Windows was
+        /// locked never gets the lock event, and one lost unlock event would keep every notification card in the history
+        /// until a restart. WTSINFOEX level 1: Level, then the 8-aligned union — SessionId (8), SessionState (12),
+        /// SessionFlags (16): 0 locked, 1 unlocked (the two were swapped only on Windows 7, which Tempo doesn't run on).
+        /// </summary>
+        public static bool? SessionLocked()
+        {
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                if (!WTSQuerySessionInformationW(IntPtr.Zero /* this PC */, -1 /* this session */, 25 /* WTSSessionInfoEx */,
+                                                 out buffer, out int bytes) || buffer == IntPtr.Zero || bytes < 20)
+                {
+                    return null;
+                }
+                if (Marshal.ReadInt32(buffer, 0) != 1) { return null; }   // only level 1 is known
+                int flags = Marshal.ReadInt32(buffer, 16);
+                return flags == 0 ? true : flags == 1 ? false : (bool?)null;
+            }
+            catch { return null; }
+            finally
+            {
+                if (buffer != IntPtr.Zero) { try { WTSFreeMemory(buffer); } catch { } }
+            }
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         internal struct RECT
         {
@@ -162,7 +219,9 @@ namespace AutoClicker.Utils
         private static readonly string[] Overlays =
         {
             "searchhost", "searchapp", "shellexperiencehost", "startmenuexperiencehost", "textinputhost", "lockapp",
-            "dwm", "screenclippinghost", "snippingtool", "gamebar", "gamebarftserver"
+            "dwm", "screenclippinghost", "snippingtool", "gamebar", "gamebarftserver",
+            // Round 47: the overlays games bring up over themselves (Shift+Tab, Alt+Z) — in front for a moment, screen-sized.
+            "gameoverlayui", "gameoverlayui64", "nvidia overlay", "nvidia share"
         };
 
         private static readonly int OwnPid = System.Diagnostics.Process.GetCurrentProcess().Id;
@@ -183,8 +242,83 @@ namespace AutoClicker.Utils
             "kmplayer", "kmplayer64", "gom", "video.ui", "microsoft.media.player", "netflix", "primevideo",
             "powerpnt", "pptview", "soffice.bin", "teams", "ms-teams", "zoom", "discord", "telegram", "obs64", "obs32",
             "spotify", "acrord32", "acrobat", "sumatrapdf", "photos", "microsoft.photos", "i_view64", "i_view32",
-            "imageglass", "code", "windowsterminal"
+            "imageglass", "code", "windowsterminal",
+            // Round 47 ("live caption thought apps are all game mode"): launchers, chat and office apps, and a virtual
+            // machine's window — full screen or maximised over a screen with no taskbar, never a game themselves.
+            "steam", "steamwebhelper", "epicgameslauncher", "battle.net", "riotclientux", "riotclientservices",
+            "eadesktop", "origin", "upc", "ubisoftconnect", "galaxyclient", "xboxpcapp", "medal", "overwolf",
+            "slack", "whatsapp", "notion", "figma", "obsidian", "signal", "githubdesktop", "skype",
+            "notepad", "notepad++", "winword", "excel", "onenote", "outlook", "olk", "msaccess", "mspaint", "photoshop",
+            "clipchamp", "mstsc", "vmware", "vmplayer", "virtualboxvm", "vmconnect", "wallpaper32", "wallpaper64", "livelywpf"
         };
+
+        /// <summary>
+        /// Games Tempo knows by name (round 47), beside the ones Windows recognised itself (<see cref="WindowsKnowsGame"/>):
+        /// the only full-screen shape that may be a game or an app — a frameless window, maximised — counts as a game for
+        /// these alone.
+        /// </summary>
+        private static readonly string[] KnownGames =
+        {
+            "robloxplayerbeta", "rainbowsix", "rainbowsix_vulkan", "rainbowsix_be", "fortniteclient-win64-shipping",
+            "valorant-win64-shipping", "cs2", "csgo", "r5apex", "overwatch", "minecraft.windows", "javaw", "gta5"
+        };
+
+        private static HashSet<string> _windowsGames = new HashSet<string>(StringComparer.Ordinal);
+        private static long _windowsGamesTick = long.MinValue;
+        private static readonly object WindowsGamesSync = new object();
+
+        /// <summary>Test seam for <see cref="WindowsKnowsGame"/>: the exe names (lower case, no ".exe") Windows lists.</summary>
+        internal static Func<IEnumerable<string>> WindowsGamesForTest;
+
+        /// <summary>
+        /// Whether Windows itself recognised <paramref name="process"/> as a game: Game Bar's records under
+        /// HKCU\System\GameConfigStore\Children (MatchedExeFullPath), read every 5 minutes. On this PC (2026-11-28) 19
+        /// games — Roblox, Rainbow Six, GTA V, Minecraft (javaw)… — and no browser, launcher or app.
+        /// </summary>
+        internal static bool WindowsKnowsGame(string process)
+        {
+            if (string.IsNullOrEmpty(process)) { return false; }
+            if (WindowsGamesForTest != null) { return new HashSet<string>(WindowsGamesForTest()).Contains(process); }
+            long now = Environment.TickCount64;
+            lock (WindowsGamesSync)
+            {
+                if (now - _windowsGamesTick > 300000 || _windowsGamesTick == long.MinValue)
+                {
+                    _windowsGamesTick = now;
+                    var found = new HashSet<string>(StringComparer.Ordinal);
+                    try
+                    {
+                        using (var children = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore\Children"))
+                        {
+                            if (children != null)
+                            {
+                                foreach (string sub in children.GetSubKeyNames())
+                                {
+                                    using (var k = children.OpenSubKey(sub))
+                                    {
+                                        if (k?.GetValue("MatchedExeFullPath") is string exe && exe.Length > 0)
+                                        {
+                                            found.Add(System.IO.Path.GetFileNameWithoutExtension(exe).ToLowerInvariant());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    _windowsGames = found;
+                }
+                return _windowsGames.Contains(process);
+            }
+        }
+
+        /// <summary>A game Tempo or Windows knows by name.</summary>
+        internal static bool IsKnownGame(string process)
+        {
+            if (string.IsNullOrEmpty(process)) { return false; }
+            foreach (string g in KnownGames) { if (process == g) { return true; } }
+            return WindowsKnowsGame(process);
+        }
 
         /// <summary>True for a full-screen app that is not a game (see <see cref="NotGames"/>).</summary>
         internal static bool IsNotAGame(string process)
@@ -450,8 +584,16 @@ namespace AutoClicker.Utils
 
             // Covers the WHOLE monitor (not just the work area) within a hair, and is not merely an app window
             // filling it: the borderless-fullscreen signature.
-            if (!IsFullscreen(wr, new RECT(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y), mi.Monitor,
-                              GetWindowLong(h, GWL_STYLE)))
+            int style = GetWindowLong(h, GWL_STYLE);
+            if (!IsFullscreen(wr, new RECT(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y), mi.Monitor, style))
+            {
+                return Front.No;
+            }
+            // A frameless window MAXIMISED over a screen with no taskbar (auto-hidden, a second screen, Windows 10's tablet
+            // mode where every app is maximised) has a game's shape exactly — and was game mode for a chat app, a launcher,
+            // an editor (round 47, "thought apps are all game mode"). That one shape counts only for a game Tempo or Windows
+            // knows by name; a window SIZED to the monitor, as games do, still counts for anything not in NotGames.
+            if ((style & WS_MAXIMIZE) != 0 && !IsKnownGame(name))
             {
                 return Front.No;
             }

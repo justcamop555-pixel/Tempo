@@ -10,9 +10,9 @@ namespace AutoClicker.UI
     /// card on it — what is off, that its hotkeys are let go of, and a button that turns it back on.
     ///
     /// It fills the page, and the page does not scroll meanwhile (MainForm.Features.cs turns its AutoScroll off), so none
-    /// of the feature's controls under it can be clicked. Tab stays on its button and the wheel stops here, so none can be
-    /// reached from the keyboard or scrolled into view either. The start paths refuse on their own as well — this is
-    /// what the user SEES, not the lock.
+    /// of the feature's controls under it can be clicked. Tab goes past the page, the window keeps the focus off the
+    /// controls under it (MainForm.GuardPageFocus), and the wheel stops here, so none can be reached from the keyboard or
+    /// scrolled into view either. The start paths refuse on their own as well — this is what the user SEES, not the lock.
     ///
     /// Everything but the button is painted here, not made of labels: ThemeManager re-themes a page's labels on every
     /// theme change and gives see-through ones the page's backdrop, which would have painted the wallpaper inside the card.
@@ -235,15 +235,57 @@ namespace AutoClicker.UI
             return null;
         }
 
-        /// <summary>Tab and Shift+Tab stay on the button: the controls under the cover are not to be reached.</summary>
+        /// <summary>
+        /// Tab and Shift+Tab go on past the page — to the next control outside it in the window's order, as they would past any
+        /// other tab — and never into the controls under the cover. They used to stay on the button, so a keyboard that reached
+        /// a turned-off tab could not leave it by Tab (round 57). The arrow keys stay on the button: it is the only thing here.
+        /// The window keeps the focus off the controls under the cover when it comes in from outside (MainForm.GuardPageFocus).
+        /// </summary>
         protected override bool ProcessDialogKey(Keys keyData)
         {
-            if ((keyData & Keys.KeyCode) == Keys.Tab && (keyData & (Keys.Control | Keys.Alt)) == 0)
+            Keys code = keyData & Keys.KeyCode;
+            bool plain = (keyData & (Keys.Control | Keys.Alt)) == 0;
+            if (code == Keys.Tab && plain)
+            {
+                if (!LeavePage((keyData & Keys.Shift) == 0)) { _button.Focus(); }
+                return true;
+            }
+            if (plain && (code == Keys.Up || code == Keys.Down || code == Keys.Left || code == Keys.Right))
             {
                 _button.Focus();
                 return true;
             }
             return base.ProcessDialogKey(keyData);
+        }
+
+        /// <summary>
+        /// Gives the focus to the next (or the previous) control in the window's tab order that is not on this cover's page;
+        /// false when the window has none.
+        /// </summary>
+        private bool LeavePage(bool forward)
+        {
+            Control page = Parent;
+            Form form = FindForm();
+            if (page == null || form == null) { return false; }
+            Control c = _button;
+            for (int i = 0; i < 4000; i++)
+            {
+                c = form.GetNextControl(c, forward);
+                if (c == null)
+                {
+                    // Past the window's last control (or before its first): round again from the other end.
+                    c = form.GetNextControl(null, forward);
+                    if (c == null) { return false; }
+                }
+                if (ReferenceEquals(c, _button)) { return false; }
+                if (ReferenceEquals(c, page) || page.Contains(c)) { continue; }
+                if (c.CanSelect && c.TabStop)
+                {
+                    c.Focus();
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>The wheel stops here: passed on, it would scroll the page — and the cover with it.</summary>

@@ -383,7 +383,7 @@ namespace AutoClicker.UI
             bool everPlayed = macro.TimesPlayed > 0;
             // " • " between the parts, as in the mockup and the library line under the list — and two spaces narrower
             // than the old "  ·  ", which this line, short of room in the longer languages, can use.
-            string meta = Utils.Localization.F("{0} steps", macro.StepCount.ToString("N0"))
+            string meta = Utils.Localization.F("{0} steps", macro.StepCount.ToString("N0", Utils.Localization.NumberCulture))
                 + " • " + ShortTime(macro.EstimatedDurationMs);
             // COUNT FIRST — "2× played", not "played 2×". This line is trimmed with an
             // ellipsis when it runs out of room, and it does run out in the longer
@@ -440,8 +440,8 @@ namespace AutoClicker.UI
         {
             if (ms <= 0) { return "0 s"; }
             double s = ms / 1000.0;
-            if (s < 60) { return s.ToString("0.#") + " s"; }
-            return (s / 60.0).ToString("0.#") + " min";
+            if (s < 60) { return s.ToString("0.#", Utils.Localization.NumberCulture) + " s"; }
+            return (s / 60.0).ToString("0.#", Utils.Localization.NumberCulture) + " min";
         }
 
         /// <summary>

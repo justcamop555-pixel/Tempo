@@ -512,7 +512,11 @@ namespace AutoClicker.Utils
             // Windows' "Do not disturb", or turning off an app's "Show notification banners",
             // hides it; the mirror still receives the notification either way.
             Action removeWindowsCopy = null;
-            if (_removeFromActionCenter())
+            // A notification with buttons ("Don't allow", "Reply"…) keeps Windows' copy (round 47): a button on Tempo's card is
+            // handed to the app's own handler, and when an app doesn't take it from anyone but Windows (OneDrive, a tester
+            // found: "click don't allow but … does nothing"), Windows' notification centre is where the real button is.
+            bool hasButtons = extras != null && extras.Buttons.Exists(b => b != null && b.ActivationType != "dismiss");
+            if (_removeFromActionCenter() && !hasButtons)
             {
                 uint id = n.Id;
                 int done = 0;

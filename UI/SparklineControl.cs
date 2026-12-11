@@ -178,7 +178,7 @@ namespace AutoClicker.UI
                 using (var curBrush = new SolidBrush(TextColor))
                 using (var curFont = new Font("Segoe UI", 9f, FontStyle.Bold))
                 {
-                    g.DrawString(cur.ToString("0.0"), curFont, curBrush, titleRight + Px(6), Px(12));
+                    g.DrawString(cur.ToString("0.0", Utils.Localization.NumberCulture), curFont, curBrush, titleRight + Px(6), Px(12));
                 }
             }
             else
@@ -212,7 +212,7 @@ namespace AutoClicker.UI
         }
 
         // One scale line's label: the step times the line's number, so 0.2 × 3 is "0.6", never 0.6000000000000001.
-        internal static string ScaleLabel(double step, int multiple) => (step * multiple).ToString("0.#");
+        internal static string ScaleLabel(double step, int multiple) => (step * multiple).ToString("0.#", Utils.Localization.NumberCulture);
 
         private static GraphicsPath Rounded(Rectangle r, int radius)
         {

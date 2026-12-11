@@ -431,7 +431,7 @@ namespace AutoClicker.UI
                     TempoNotify(
                         3000,
                         "Tempo milestone reached!",
-                        "You've passed " + FormatMilestone(tier) + " lifetime clicks. Nice work!",
+                        Utils.Localization.F("You've passed {0} lifetime clicks. Nice work!", FormatMilestone(tier)),
                         ToolTipIcon.Info);
                 }
             }
@@ -444,9 +444,9 @@ namespace AutoClicker.UI
 
         private static string FormatMilestone(long n)
         {
-            if (n >= 1000000) return (n / 1000000.0).ToString("0.#") + "M";
-            if (n >= 1000) return (n / 1000.0).ToString("0.#") + "K";
-            return n.ToString("N0");
+            if (n >= 1000000) return (n / 1000000.0).ToString("0.#", Localization.NumberCulture) + "M";
+            if (n >= 1000) return (n / 1000.0).ToString("0.#", Localization.NumberCulture) + "K";
+            return n.ToString("N0", Localization.NumberCulture);
         }
 
         /// <summary>Updates the Milestones progress bar and badges from lifetime clicks.</summary>
@@ -597,19 +597,19 @@ namespace AutoClicker.UI
 
             // _displayCps, the smoothed rate, moves on every UI tick (SampleCpsForChart), not here: this
             // runs only while the tab is showing, plus once per switch and per finished session.
-            _cardSessionClicks.Value = _statistics.SessionClicks.ToString("N0");
-            _cardTotalClicks.Value = _statistics.TotalClicks.ToString("N0");
-            _cardCurrentCps.Value = _displayCps.ToString("0.0");
-            _cardPeakCps.Value = _statistics.PeakClicksPerSecond.ToString("0.0");
+            _cardSessionClicks.Value = _statistics.SessionClicks.ToString("N0", Localization.NumberCulture);
+            _cardTotalClicks.Value = _statistics.TotalClicks.ToString("N0", Localization.NumberCulture);
+            _cardCurrentCps.Value = _displayCps.ToString("0.0", Localization.NumberCulture);
+            _cardPeakCps.Value = _statistics.PeakClicksPerSecond.ToString("0.0", Localization.NumberCulture);
 
             TimeSpan elapsed = _statistics.GetElapsed();
             _cardElapsed.Value = FormatDuration(elapsed);
 
-            _cardAvgCps.Value = _statistics.GetAverageCps().ToString("0.0");
-            _cardClicksPerMin.Value = _statistics.GetClicksPerMinute().ToString("N0");
-            _cardLeft.Value = _statistics.LeftClicks.ToString("N0");
-            _cardRight.Value = _statistics.RightClicks.ToString("N0");
-            _cardMiddle.Value = _statistics.MiddleClicks.ToString("N0");
+            _cardAvgCps.Value = _statistics.GetAverageCps().ToString("0.0", Localization.NumberCulture);
+            _cardClicksPerMin.Value = _statistics.GetClicksPerMinute().ToString("N0", Localization.NumberCulture);
+            _cardLeft.Value = _statistics.LeftClicks.ToString("N0", Localization.NumberCulture);
+            _cardRight.Value = _statistics.RightClicks.ToString("N0", Localization.NumberCulture);
+            _cardMiddle.Value = _statistics.MiddleClicks.ToString("N0", Localization.NumberCulture);
             long btnTotal = _statistics.LeftClicks + _statistics.RightClicks + _statistics.MiddleClicks;
             if (btnTotal > 0)
             {
@@ -627,9 +627,9 @@ namespace AutoClicker.UI
             long lifetimeRuntime = _settings.LifetimeRuntimeSeconds +
                                    (_engine.IsRunning ? (long)elapsed.TotalSeconds : 0);
 
-            _cardLifeClicks.Value = lifetimeClicks.ToString("N0");
-            _cardLifeSessions.Value = _settings.LifetimeSessions.ToString("N0");
-            _cardLifePeak.Value = lifetimePeak.ToString("0.0");
+            _cardLifeClicks.Value = lifetimeClicks.ToString("N0", Localization.NumberCulture);
+            _cardLifeSessions.Value = _settings.LifetimeSessions.ToString("N0", Localization.NumberCulture);
+            _cardLifePeak.Value = lifetimePeak.ToString("0.0", Localization.NumberCulture);
             _cardLifeRuntime.Value = FormatDuration(TimeSpan.FromSeconds(lifetimeRuntime));
 
             // Derived lifetime averages.
@@ -637,7 +637,7 @@ namespace AutoClicker.UI
             if (_cardAvgPerSession != null)
             {
                 _cardAvgPerSession.Value = sessions > 0
-                    ? (lifetimeClicks / sessions).ToString("N0")
+                    ? (lifetimeClicks / sessions).ToString("N0", Localization.NumberCulture)
                     : "0";
             }
             if (_cardAvgRunLength != null)
@@ -652,7 +652,7 @@ namespace AutoClicker.UI
             long bestRun = Math.Max(_settings.LifetimeMostClicksRun, _engine.IsRunning ? runClicks : 0);
             long longestRun = Math.Max(_settings.LifetimeLongestRunSeconds,
                                        _engine.IsRunning ? (long)elapsed.TotalSeconds : 0);
-            if (_cardMostClicks != null) _cardMostClicks.Value = bestRun.ToString("N0");
+            if (_cardMostClicks != null) _cardMostClicks.Value = bestRun.ToString("N0", Localization.NumberCulture);
             if (_cardLongestRun != null) _cardLongestRun.Value = FormatDuration(TimeSpan.FromSeconds(longestRun));
 
             // Per-button distribution bar.
@@ -661,7 +661,7 @@ namespace AutoClicker.UI
             // Today's clicks: completed runs dated today + the current run.
             if (_cardToday != null)
             {
-                _cardToday.Value = ComputeTodayClicks().ToString("N0");
+                _cardToday.Value = ComputeTodayClicks().ToString("N0", Localization.NumberCulture);
             }
 
             ComputeInsights(lifetimeClicks, lifetimeRuntime);
@@ -795,11 +795,13 @@ namespace AutoClicker.UI
             if (reached && !_goalReachedNotified)
             {
                 _goalReachedNotified = true;
-                _statusState.Text = Utils.Localization.T("Session goal reached");
+                // In the middle of the bar for a few seconds: over the state, it replaced the running clicker's "● Running".
+                ShowStatusNote(Utils.Localization.T("Session goal reached"), 6000);
                 if (_settings.ShowTrayNotifications && _trayIcon != null)
                 {
+                    // A finished sentence with a number in it never matches TempoNotify's translation: F() here.
                     TempoNotify(2500, "Tempo",
-                        $"Session goal reached: {goal:N0} clicks.", ToolTipIcon.Info);
+                        Utils.Localization.F("Session goal reached: {0:N0} clicks.", goal), ToolTipIcon.Info);
                 }
             }
         }
@@ -844,10 +846,10 @@ namespace AutoClicker.UI
 
                     var item = new ListViewItem(when);
                     item.SubItems.Add(profile);
-                    item.SubItems.Add(r.Clicks.ToString("N0"));
+                    item.SubItems.Add(r.Clicks.ToString("N0", Localization.NumberCulture));
                     item.SubItems.Add(FormatDuration(TimeSpan.FromSeconds(r.DurationSeconds)));
-                    item.SubItems.Add(r.AverageCps.ToString("0.0"));
-                    item.SubItems.Add(r.PeakCps.ToString("0.0"));
+                    item.SubItems.Add(r.AverageCps.ToString("0.0", Localization.NumberCulture));
+                    item.SubItems.Add(r.PeakCps.ToString("0.0", Localization.NumberCulture));
                     item.Tag = r;
                     rows.Add(item);
                     clicks += r.Clicks;
@@ -1026,7 +1028,7 @@ namespace AutoClicker.UI
             // translation ever loses a placeholder, instead of throwing FormatException.
             _dailyBarChart.Title = weekTotal > 0
                 ? Utils.Localization.F("Last 7 days · {0} clicks · peak {1}",
-                    weekTotal.ToString("N0"), peakDay.ToString("N0"))
+                    weekTotal.ToString("N0", Localization.NumberCulture), peakDay.ToString("N0", Localization.NumberCulture))
                 : Utils.Localization.T("Clicks — last 7 days");
             _dailyBarChart.Invalidate();
         }
@@ -1101,12 +1103,12 @@ namespace AutoClicker.UI
 
             if (_cardThisWeek != null)
             {
-                _cardThisWeek.Value = weekClicks.ToString("N0");
+                _cardThisWeek.Value = weekClicks.ToString("N0", Localization.NumberCulture);
                 _cardThisWeek.Sub = TrendSub(weekClicks, prevWeekClicks);
             }
             if (_cardThisMonth != null)
             {
-                _cardThisMonth.Value = monthClicks.ToString("N0");
+                _cardThisMonth.Value = monthClicks.ToString("N0", Localization.NumberCulture);
                 _cardThisMonth.Sub = TrendSub(monthClicks, prevMonthClicks);
             }
 
@@ -1132,7 +1134,7 @@ namespace AutoClicker.UI
             if (_cardLifeAvgCps != null)
             {
                 _cardLifeAvgCps.Value = lifetimeRuntimeSeconds > 0
-                    ? ((double)lifetimeClicks / lifetimeRuntimeSeconds).ToString("0.0")
+                    ? ((double)lifetimeClicks / lifetimeRuntimeSeconds).ToString("0.0", Localization.NumberCulture)
                     : "0.0";
             }
 
@@ -1141,13 +1143,13 @@ namespace AutoClicker.UI
             // the 200-entry history cap starts trimming old runs. The CHARTS below stay on
             // recent history — they're meant to show a recent trend.
             var lba = _settings;
-            if (_cardActiveDays != null) _cardActiveDays.Value = lba.LifetimeActiveDays.ToString("N0");
+            if (_cardActiveDays != null) _cardActiveDays.Value = lba.LifetimeActiveDays.ToString("N0", Localization.NumberCulture);
 
             // Best single day.
             if (_cardBestDay != null)
             {
                 long bestDayClicks = lba.LifetimeBestDayClicks;
-                _cardBestDay.Value = bestDayClicks <= 0 ? "—" : $"{bestDayClicks:N0}";
+                _cardBestDay.Value = bestDayClicks <= 0 ? "—" : bestDayClicks.ToString("N0", Localization.NumberCulture);
                 string cap = Utils.Localization.T("Best Day");
                 if (bestDayClicks > 0 && DateTime.TryParseExact(lba.LifetimeBestDay ?? "", "yyyy-MM-dd",
                         System.Globalization.CultureInfo.InvariantCulture,
@@ -1225,14 +1227,14 @@ namespace AutoClicker.UI
             if (_cardThisYear != null)
             {
                 long yr = lba.LifetimeYearOf == today.Year ? lba.LifetimeYearClicks : 0;
-                _cardThisYear.Value = yr.ToString("N0");
+                _cardThisYear.Value = yr.ToString("N0", Localization.NumberCulture);
             }
 
             // Daily average = all-time clicks / all-time active days.
             if (_cardDailyAvg != null)
             {
                 _cardDailyAvg.Value = lba.LifetimeActiveDays > 0
-                    ? ((double)lifetimeClicks / lba.LifetimeActiveDays).ToString("N0")
+                    ? ((double)lifetimeClicks / lba.LifetimeActiveDays).ToString("N0", Localization.NumberCulture)
                     : "0";
             }
 
@@ -1251,8 +1253,8 @@ namespace AutoClicker.UI
                     }
                 }
 
-                if (_cardStreak != null) _cardStreak.Value = current.ToString("N0");
-                if (_cardLongestStreak != null) _cardLongestStreak.Value = lba.LifetimeLongestStreak.ToString("N0");
+                if (_cardStreak != null) _cardStreak.Value = current.ToString("N0", Localization.NumberCulture);
+                if (_cardLongestStreak != null) _cardLongestStreak.Value = lba.LifetimeLongestStreak.ToString("N0", Localization.NumberCulture);
             }
         }
 
@@ -1450,11 +1452,11 @@ namespace AutoClicker.UI
                         local.ToString("dddd, dd MMM yyyy  HH:mm:ss", Utils.Localization.DateCulture) },
                 new[] { Utils.Localization.T("Profile"),
                         string.IsNullOrEmpty(r.Profile) ? "—" : r.Profile },
-                new[] { Utils.Localization.T("Clicks"), r.Clicks.ToString("N0") },
+                new[] { Utils.Localization.T("Clicks"), r.Clicks.ToString("N0", Localization.NumberCulture) },
                 new[] { Utils.Localization.T("Duration"),
-                        FormatDuration(ts) + "  (" + r.DurationSeconds.ToString("0.0") + " s)" },
-                new[] { Utils.Localization.T("Average CPS"), r.AverageCps.ToString("0.0") },
-                new[] { Utils.Localization.T("Peak CPS"), r.PeakCps.ToString("0.0") },
+                        FormatDuration(ts) + "  (" + r.DurationSeconds.ToString("0.0", Localization.NumberCulture) + " s)" },
+                new[] { Utils.Localization.T("Average CPS"), r.AverageCps.ToString("0.0", Localization.NumberCulture) },
+                new[] { Utils.Localization.T("Peak CPS"), r.PeakCps.ToString("0.0", Localization.NumberCulture) },
             };
 
             int pad = 0;
@@ -1560,13 +1562,13 @@ namespace AutoClicker.UI
         {
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("Tempo — statistics summary");
-            sb.AppendLine("Session clicks : " + _statistics.SessionClicks.ToString("N0"));
-            sb.AppendLine("Total clicks   : " + _statistics.TotalClicks.ToString("N0"));
-            sb.AppendLine("Current CPS    : " + _displayCps.ToString("0.0"));
-            sb.AppendLine("Peak CPS       : " + _statistics.PeakClicksPerSecond.ToString("0.0"));
-            sb.AppendLine("Average CPS    : " + _statistics.GetAverageCps().ToString("0.0"));
+            sb.AppendLine("Session clicks : " + _statistics.SessionClicks.ToString("N0", Localization.NumberCulture));
+            sb.AppendLine("Total clicks   : " + _statistics.TotalClicks.ToString("N0", Localization.NumberCulture));
+            sb.AppendLine("Current CPS    : " + _displayCps.ToString("0.0", Localization.NumberCulture));
+            sb.AppendLine("Peak CPS       : " + _statistics.PeakClicksPerSecond.ToString("0.0", Localization.NumberCulture));
+            sb.AppendLine("Average CPS    : " + _statistics.GetAverageCps().ToString("0.0", Localization.NumberCulture));
             sb.AppendLine("Elapsed        : " + FormatDuration(_statistics.GetElapsed()));
-            sb.AppendLine("Sessions logged: " + _history.Records.Count.ToString("N0"));
+            sb.AppendLine("Sessions logged: " + _history.Records.Count.ToString("N0", Localization.NumberCulture));
             if (_cardToday != null) sb.AppendLine("Today          : " + _cardToday.Value);
             if (_cardLifeClicks != null) sb.AppendLine("Lifetime clicks: " + _cardLifeClicks.Value);
             if (_cardLifePeak != null) sb.AppendLine("Best CPS ever  : " + _cardLifePeak.Value);

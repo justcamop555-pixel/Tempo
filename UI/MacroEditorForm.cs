@@ -113,6 +113,12 @@ namespace AutoClicker.UI
             _summary.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _summary.MaximumSize = new Size(bw, 0);
             Controls.Add(_summary);
+            // Room for its two lines ("N steps" / "≈ N ms total") above Save at any scale: it ended 1 px short of the
+            // button at 100%, and text grows faster than the layout (at 200% the lines ran into Save — the round-65
+            // dialog scan). The list, anchored on every side, grows with the window. In 100% units.
+            int summaryLines = UiFactory.Measure96("0\n0", _summary.Font, 0, TextFormatFlags.NoPrefix).Height;
+            int needHeight = _summary.Top + summaryLines + 10 + 42;
+            if (needHeight > ClientSize.Height) { ClientSize = new Size(ClientSize.Width, needHeight); }
 
             // UiFactory already translated the caption; re-assigning it here put the raw
             // English back, which is why this button stayed "Save" in every language.
@@ -201,11 +207,11 @@ namespace AutoClicker.UI
             {
                 long min = ms / 60_000;
                 long rem = ms - min * 60_000;
-                return $"{min}m {rem / 1000.0:0.0}s";
+                return string.Create(Localization.NumberCulture, $"{min}m {rem / 1000.0:0.0}s");
             }
             if (ms >= 1_000)
             {
-                return $"{ms / 1000.0:0.00}s";
+                return string.Create(Localization.NumberCulture, $"{ms / 1000.0:0.00}s");
             }
             return ms + "ms";
         }
@@ -541,16 +547,32 @@ namespace AutoClicker.UI
             RefreshList();
         }
 
-        private static bool TryParseInt(string text, out int value)
+        // A number typed into a prompt is read the plain way first ("1500", "37.5"), then the way Tempo's language writes it
+        // (NumberCulture — Windows' own format when Windows is in that language) (round 52): "1.500" in German or "37,5" in
+        // Spanish was turned away, and the prompt closed with nothing changed and nothing said. A whole number may carry
+        // thousands separators; a decimal may not, so an English "37,5" is still refused rather than read as 375. Not
+        // Windows' format as well when it is another language's: a German Tempo on an English Windows would read "1,5" as 15.
+        internal static bool TryParseInt(string text, out int value)
         {
-            return int.TryParse((text ?? string.Empty).Trim(), NumberStyles.Integer,
-                CultureInfo.InvariantCulture, out value);
+            string t = (text ?? string.Empty).Trim();
+            return int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+                || int.TryParse(AsTyped(t), NumberStyles.Integer | NumberStyles.AllowThousands, Localization.NumberCulture, out value);
         }
 
-        private static bool TryParseDouble(string text, out double value)
+        internal static bool TryParseDouble(string text, out double value)
         {
-            return double.TryParse((text ?? string.Empty).Trim(),
-                NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+            string t = (text ?? string.Empty).Trim();
+            return double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                || double.TryParse(t, NumberStyles.Float, Localization.NumberCulture, out value);
+        }
+
+        /// <summary>French groups thousands with a narrow no-break space (U+202F) that no keyboard types: a space typed
+        /// there, or a no-break one, counts as it.</summary>
+        private static string AsTyped(string t)
+        {
+            string group = Localization.NumberCulture.NumberFormat.NumberGroupSeparator;
+            if (group.Length != 1 || !char.IsWhiteSpace(group[0])) { return t; }
+            return t.Replace(' ', group[0]).Replace(' ', group[0]).Replace(' ', group[0]);
         }
     }
 }

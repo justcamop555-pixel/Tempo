@@ -137,9 +137,16 @@ namespace AutoClicker.UI
                     string lab = idx < _labels.Length && !string.IsNullOrEmpty(_labels[idx]) ? _labels[idx] + ": " : "";
                     // Interpolated straight into the tooltip, so "clicks" was English in
                     // every language — on the one piece of text that exists to explain
-                    // what a bar means.
-                    _tip.Show(lab + Utils.Localization.F(ValueFormat, _values[idx].ToString("N0")),
-                              this, e.X + 12, e.Y + 8, 1200);
+                    // what a bar means. Through TipStyle.ShowAt: ToolTip.Show for this control
+                    // showed nothing unless the window was the active one (round 54).
+                    TipStyle.ShowAt(_tip, lab + Utils.Localization.F(ValueFormat, _values[idx].ToString("N0", Utils.Localization.NumberCulture)),
+                                    this, PointToScreen(new Point(e.X + 12, e.Y + 8)), 1200);
+                }
+                else
+                {
+                    // Off the bars, still over the chart (its margin, the labels): the last bar's value went on showing until
+                    // its time ran out, over nothing it described.
+                    TipStyle.HideFrom(_tip);
                 }
                 Invalidate();
             }
@@ -149,7 +156,7 @@ namespace AutoClicker.UI
         {
             base.OnMouseLeave(e);
             _hoverIndex = -1;
-            _tip.Hide(this);
+            TipStyle.HideFrom(_tip);
             Invalidate();
         }
 
@@ -242,7 +249,7 @@ namespace AutoClicker.UI
             using (var scaleFont = new Font("Segoe UI", 8.5f, FontStyle.Regular))
             {
                 // At 100% with a short top value: bars from (14, 32), 40 px for the value, 16 for the labels.
-                string maxText = max.ToString("N0");
+                string maxText = max.ToString("N0", Utils.Localization.NumberCulture);
                 int scaleCol = _values.Length == 0 ? Px(40)
                     : Math.Max(Px(40), (int)Math.Ceiling(g.MeasureString(maxText, scaleFont).Width) + Px(4));
                 int labelSpace = _labels.Length > 0 ? (int)Math.Ceiling(scaleFont.GetHeight(g)) : 0;

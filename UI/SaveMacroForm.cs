@@ -58,8 +58,8 @@ namespace AutoClicker.UI
             Controls.Add(heading);
 
             long ms = recorded != null ? recorded.EstimatedDurationMs : 0;
-            string len = ms >= 60_000 ? $"{ms / 60_000.0:0.0} min"
-                       : ms >= 1_000 ? $"{ms / 1_000.0:0.0} s"
+            string len = ms >= 60_000 ? string.Create(Utils.Localization.NumberCulture, $"{ms / 60_000.0:0.0} min")
+                       : ms >= 1_000 ? string.Create(Utils.Localization.NumberCulture, $"{ms / 1_000.0:0.0} s")
                        : ms + " ms";
             var summary = new Label
             {
@@ -120,6 +120,10 @@ namespace AutoClicker.UI
             AcceptButton = save;
 
             Button keep = UiFactory.Button("Keep default", 284, 258, 132, 40);
+            // "Default" what? (round 51: no tip said.)
+            var tips = new ToolTip();
+            FormClosed += (s, e) => tips.Dispose();
+            TipStyle.Set(tips, keep, Utils.Localization.T("Save the macro under its automatic name, without a note."));
             // As wide as its words ("Mantener predeterminado" needs 154 px), still ending at the right
             // margin; Save gives up the difference.
             UiFactory.FitToText96(keep, 132);

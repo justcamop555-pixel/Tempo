@@ -360,7 +360,7 @@ namespace AutoClicker.UI
                 value /= 1024;
                 unit++;
             }
-            return value.ToString(unit == 0 ? "0" : "0.0", Localization.DateCulture) + " " + units[unit];
+            return value.ToString(unit == 0 ? "0" : "0.0", Localization.NumberCulture) + " " + units[unit];
         }
 
         /// <summary>A thin horizontal accent gradient bar.</summary>

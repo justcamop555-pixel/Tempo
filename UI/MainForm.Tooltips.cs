@@ -343,7 +343,8 @@ namespace AutoClicker.UI
             // Macros
             T(_editMacroBtn, "Open the selected macro's steps to change, add or remove them.");
             T(_renameMacroBtn, "Rename the selected macro (F2).");
-            T(_duplicateMacroBtn, "Make a copy of the selected macro.");
+            // Ctrl+D copies a macro in the list as it copies a point on Multi-Point, whose button says so; this one didn't.
+            T(_duplicateMacroBtn, "Make a copy of the selected macro (Ctrl+D).");
             T(_notesMacroBtn, "Write a note on the selected macro — what it is for, where to start it. The search box finds notes too.");
             T(_mergeMacroBtn, "Add the steps of another macro to the end of the selected one.");
             T(_fixMacroBtn, "Check the selected macro for problems — a key left held down, clicks on a screen that is no longer connected, robotic timing — and repair them.");
@@ -385,10 +386,16 @@ namespace AutoClicker.UI
             T(_customNotifyCheck, "Show Tempo's notifications as its own animated cards, in the corner you choose, instead of Windows' plain ones.");
             T(_notifyCornerCombo, "The corner of the screen where Tempo's notification cards appear.");
             // Its comment always said "see tooltip" — there was none.
-            T(_mirrorNotifyCheck, "Shows other apps' Windows notifications as Tempo cards too. Windows asks once for permission to read them. It does not stop Windows' own pop-ups — Do not disturb does that (Stop Windows pop-ups…).");
+            // Windows 10 (and 11 before 22H2) calls the same switch "Focus assist" (round 47).
+            bool dnd = Utils.WindowsVersion.HasDoNotDisturb;
+            T(_mirrorNotifyCheck, dnd
+                ? "Shows other apps' Windows notifications as Tempo cards too. Windows asks once for permission to read them. It does not stop Windows' own pop-ups — Do not disturb does that (Stop Windows pop-ups…)."
+                : "Shows other apps' Windows notifications as Tempo cards too. Windows asks once for permission to read them. It does not stop Windows' own pop-ups — Focus assist does that (Stop Windows pop-ups…).");
             T(_notifyDurationNum, "How many seconds a card stays on screen.");
-            T(_mirrorClearCheck, "Once Tempo has shown another app's notification, remove it from the Windows notification centre so it is not kept twice.");
-            TCaption(_settingsPage, "Stop Windows pop-ups…", "Opens Windows' notification settings. Turn on Do not disturb there: Windows stops its own pop-ups but still hands notifications to Tempo, so only Tempo's cards appear.");
+            T(_mirrorClearCheck, "Once Tempo has shown another app's notification, remove it from the Windows notification centre so it is not kept twice. Notifications with buttons stay there, so their buttons can still be pressed.");
+            TCaption(_settingsPage, "Stop Windows pop-ups…", dnd
+                ? "Opens Windows' notification settings. Turn on Do not disturb there: Windows stops its own pop-ups but still hands notifications to Tempo, so only Tempo's cards appear."
+                : "Opens Windows' Focus assist settings. Choose \"Alarms only\" there: Windows stops its own pop-ups but still hands notifications to Tempo, so only Tempo's cards appear.");
             T(_notifyPermissionBtn, "Opens Windows' privacy page for notifications, where Tempo can be allowed to read other apps' notifications.");
             T(_notifyCloseCheck, "Put a ✕ on each card to close it. Without it, a card still closes when clicked and goes away by itself.");
             TCaption(_settingsPage, "Notification history…", "The notifications shown lately, including the ones you missed while you were busy.");
@@ -453,6 +460,78 @@ namespace AutoClicker.UI
             Name(_startDelayNum, "Start delay seconds");
             Name(_profileCombo, "Profile");
             Name(_profileNameText, "Profile name");
+
+            // ── Round 51: the controls the tooltip audit found with no tip ───────────────────────────────────────────
+            // (tipaudit2 lists every control on every tab with the Advanced sections open.) Where a control has its
+            // explanation on screen beside it, the tip is that same sentence: one wording, already translated.
+            T(_secondMouseUseCheck, "A second mouse plugged into this PC moves the second cursor, while your own mouse keeps the real pointer: its left and right buttons click where the second cursor is, and its middle button starts and stops spam clicking. Emergency stop halts it.");
+            T(_secondMouseCombo, "Which mouse moves the second cursor. A mouse you plug in appears here by itself; “Ask by wiggling” lets you pick one by moving it.");
+            T(_backgroundClickCheck, "Sends each click straight to the window under the target point, so your real pointer stays where it is and you can keep using the PC while Tempo runs. Needs a fixed or multi-point target. Many games ignore posted clicks and only react to a real pointer — leave this off for those.");
+            const string beepTip = "A rising tone to start and a falling one to stop, so a hotkey press is confirmed even with the window hidden in the tray.";
+            T(_soundOnStartCheck, beepTip);
+            T(_soundOnStopCheck, beepTip);
+            // The points and macro lists say what they take: neither shows tips of its own per row. (The account list
+            // and the Live monitor do — a tip on the list itself would pop up on top of theirs.)
+            T(_pointsList, "Tick a point to click it, untick it to skip it. Double-click a point (or press Enter) to edit it; drag points, or press Ctrl+↑ / Ctrl+↓, to change the order. Right-click for more.");
+            T(_macroListBox, "Double-click a macro to edit its steps. Enter plays it, F2 renames it, Ctrl+D copies it and Delete deletes it. Drag macros to change the order (with the search box empty); right-click for more.");
+            T(_keybindsSaveBtn, "Save the keys set on this tab: they work from now on. Until you save, the keys as they were stay in use.");
+            T(_liveDebugBtn, "A window showing what Tempo is doing right now — the clicker, captions, Roblox clients, notifications — and its log as it is written. Useful when something misbehaves, and for bug reports.");
+            T(_saveSettingsBtn, "Save every setting on this page now. Many of them already save by themselves the moment you change them.");
+            T(_checkUpdatesBtn, "Ask GitHub now whether a newer version of Tempo is out.");
+            TCaption(_settingsPage, "About…", "Tempo's version and build, the licences of the parts it is built from, and whether a newer version is out.");
+            TCaption(_settingsPage, "Test pop-up", "Show a sample card, to see where Tempo's notifications appear and how they look.");
+            T(_notifyScreenshotCheck, "When you copy a screenshot or an image, a card shows it for a moment, so you can see what you captured. Click the card to open the picture.");
+            T(_capStartStopBtn, "Start or stop live captions — the same as your Live Captions hotkey and the tray menu.");
+            // A turned-off feature's tab shows only its "Turn on …" button (MainForm.Features.cs sets the covers made later).
+            RefreshFeatureCoverTips();
+
+            // ── What turns a greyed-out control on (round 51) ────────────────────────────────────────────────────
+            // Windows shows no tip on a greyed-out control; TipStyle now shows it there through the parent, with this
+            // note under it — only while the control is greyed out, so it never states the obvious.
+            void Note(Control c, string text)
+            {
+                if (c != null) { TipStyle.SetDisabledNote(c, Utils.Localization.T(text)); }
+            }
+            const string busyNote = "Not while the clicker runs or a macro plays or records.";
+            Note(_setKeyBtn, "Set the button to “Keyboard key” to use it.");
+            foreach (Control c in new Control[] { _fixedXNum, _fixedYNum, _pickFixedBtn }) { Note(c, "Choose “Fixed position” above to use it."); }
+            Note(_restoreCursorCheck, "Only for a fixed position or Multi-Point points clicked with the real pointer — the other ways of clicking never move it.");
+            Note(_repeatCountNum, "Pick the option beside it to use it.");
+            Note(_repeatDurationNum, "Pick the option beside it to use it.");
+            Note(_burstSizeNum, "Set the click mode to Burst to use it.");
+            Note(_burstPauseNum, "Set the click mode to Burst to use it.");
+            Note(_intervalJitterNum, "Tick “Randomise interval” to use it.");
+            Note(_posJitterNum, "Tick “Randomise position” to use it — not with a keyboard key, which has no position.");
+            Note(_maxCpsNum, "Turn Anti-Freeze on to set it.");
+            Note(_backgroundClickCheck, "Pick a fixed or multi-point target to use this.");
+            Note(_startBtn, "Not while a macro plays or records.");
+            Note(_cpsTestBtn, "Not while a macro plays or records.");
+            foreach (Control c in new Control[] { _profileCombo, _newProfileBtn, _saveProfileBtn, _duplicateProfileBtn, _deleteProfileBtn, _recordBtn })
+            {
+                Note(c, busyNote);
+            }
+            foreach (Control c in new Control[] { _editPointBtn, _duplicatePointBtn, _togglePointBtn, _removePointBtn }) { Note(c, "Select a point in the list first."); }
+            foreach (Control c in new Control[] { _editMacroBtn, _renameMacroBtn, _deleteMacroBtn, _exportMacroBtn, _pinMacroBtn }) { Note(c, "Select a macro in the list first."); }
+            foreach (Control c in new Control[] { _playMacroBtn, _playOnceBtn })
+            {
+                if (c != null)
+                {
+                    TipStyle.SetDisabledNote(c, Utils.Localization.T("Select a macro in the list first.") + " " + Utils.Localization.T(busyNote));
+                }
+            }
+            Note(_profileRecycleButton, "Nothing is in it.");
+            Note(_macroRecycleBtn, "Nothing is in it.");
+            Note(_chooseAccentBtn, "Tick “Use a custom accent colour” first.");
+            Note(_accentHexBox, "Tick “Use a custom accent colour” first.");
+            Note(_bgDimTrack, "Choose a background image first.");
+            Note(_openAtSignInCheck, "Tick “Launch Tempo when I sign in to Windows” first.");
+            foreach (Control c in new Control[] { _mirrorNotifyCheck, _notifyCornerCombo, _notifyDurationNum, _notifyScreenshotCheck, _notifyCloseCheck })
+            {
+                Note(c, "Tick “Use Tempo's animated pop-up notifications” first.");
+            }
+            Note(_mirrorClearCheck, "Tick “Use Tempo's animated pop-up notifications” and the mirroring box first.");
+            Note(_updateFreqCombo, "Tick “Check for updates” first.");
+            Note(_animateLogoCheck, "No custom logo — set one in About.");
 
             // The profile cards were built before this ran (the first grid is part of start-up).
             RefreshProfileCardTips();

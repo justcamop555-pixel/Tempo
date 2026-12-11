@@ -1018,7 +1018,8 @@ namespace AutoClicker.UI
         {
             Action act = _balloonClickAction;
             _balloonClickAction = null;
-            if (act != null) { TrayAction("Balloon click", act); }
+            // Named by the balloon's own title, the words that were clicked.
+            if (act != null) { TrayAction("Balloon click", act, _trayIcon?.BalloonTipTitle); }
         }
 
         // ── Everywhere the state shows ────────────────────────────────────────

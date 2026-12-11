@@ -263,13 +263,16 @@ namespace AutoClicker.UI
             {
                 if (Checked)
                 {
-                    using (var fill = new SolidBrush(Enabled ? accent : muted))
+                    // Under the pointer, a ticked box lights up as the buttons do (AccentHover): it used to answer a hover only
+                    // while unticked, so resting on a ticked one showed nothing at all (round 55, "nothing happens when I touch").
+                    Color fillColor = !Enabled ? muted : _hover && th != null ? th.AccentHover : accent;
+                    using (var fill = new SolidBrush(fillColor))
                         g.FillPath(fill, path);
                     // Check mark sized for the 16px box, in whichever of black/white reads
                     // on the fill behind it. It was hardcoded white, and white on Accent is
                     // below 4.5:1 in 36 of the 38 palettes (1.48:1 on Carbon) — the one
                     // mark that says whether a box is ticked, invisible on a light accent.
-                    using (var pen = new Pen(Theme.ReadableOn(Enabled ? accent : muted), 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    using (var pen = new Pen(Theme.ReadableOn(fillColor), 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                         g.DrawLines(pen, new[]
                         {
                             new Point(box.Left + 4, box.Top + 8),
@@ -507,6 +510,96 @@ namespace AutoClicker.UI
                 }
             }
             RoundRegion();
+            AttachListKeeper();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            try { _listKeeper?.ReleaseHandle(); } catch { }
+            _listKeeper = null;
+            base.OnHandleDestroyed(e);
+        }
+
+        // ── The open list stays on the screen ──────────────────────────────────────────────────────────────────────────
+        // Windows opens a drop-down list at the box's left edge whatever its width (DropDownWidth), and lets it run past
+        // the screen's right edge — onto the next monitor, or out of sight. OpenListWidth makes the list as wide as its
+        // widest choice, up to the screen's width; this moves it left, just before it is placed, so it ends on the screen.
+        // A subclass of the list's own window, made with the box: the list exists from the box's creation (GetComboBoxInfo),
+        // and is placed inside the call that opens it — moved afterwards it would visibly jump after Windows' slide.
+
+        private ListKeeper _listKeeper;
+
+        private void AttachListKeeper()
+        {
+            try
+            {
+                IntPtr list = ScrollNative.ComboList(Handle);
+                if (list == IntPtr.Zero) { return; }
+                if (_listKeeper != null && _listKeeper.Handle == list) { return; }
+                try { _listKeeper?.ReleaseHandle(); } catch { }
+                _listKeeper = new ListKeeper(this);
+                _listKeeper.AssignHandle(list);
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("FlatComboBox.AttachListKeeper", ex); }
+        }
+
+        /// <summary>Where the open list last went, and how far it was moved left to stay on the screen (for the tests).</summary>
+        internal Rectangle LastListPlace { get; private set; }
+        internal int LastListShift { get; private set; }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct WINDOWPOS
+        {
+            public IntPtr hwnd, hwndInsertAfter;
+            public int x, y, cx, cy;
+            public uint flags;
+        }
+
+        private sealed class ListKeeper : NativeWindow
+        {
+            private const int WmWindowPosChanging = 0x0046;
+            private const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002;
+            private readonly WeakReference<FlatComboBox> _box;
+
+            public ListKeeper(FlatComboBox box) { _box = new WeakReference<FlatComboBox>(box); }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WmWindowPosChanging && m.LParam != IntPtr.Zero)
+                {
+                    try { KeepOnScreen(m.LParam); }
+                    catch { /* placement only; never let it throw */ }
+                }
+                base.WndProc(ref m);
+            }
+
+            private void KeepOnScreen(IntPtr lParam)
+            {
+                var wp = System.Runtime.InteropServices.Marshal.PtrToStructure<WINDOWPOS>(lParam);
+                if ((wp.flags & SwpNoMove) != 0) { return; }
+                if (!_box.TryGetTarget(out FlatComboBox box) || box.IsDisposed || !box.IsHandleCreated) { return; }
+                int width = wp.cx;
+                if ((wp.flags & SwpNoSize) != 0 || width <= 0)
+                {
+                    Rectangle now = ScrollNative.WindowRect(Handle);
+                    width = now.Width;
+                }
+                if (width <= 0) { return; }
+                Rectangle wa = Screen.FromHandle(box.Handle).WorkingArea;
+                int shift = 0;
+                if (wp.x + width > wa.Right)
+                {
+                    int x = Math.Max(wa.Left, wa.Right - width);
+                    shift = wp.x - x;
+                    if (shift != 0)
+                    {
+                        wp.x = x;
+                        System.Runtime.InteropServices.Marshal.StructureToPtr(wp, lParam, false);
+                    }
+                }
+                box.LastListPlace = new Rectangle(wp.x, wp.y, width, (wp.flags & SwpNoSize) == 0 ? wp.cy : 0);
+                box.LastListShift = shift;
+            }
         }
 
         protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); RoundRegion(); UpdateClosedTip(); }
@@ -613,7 +706,15 @@ namespace AutoClicker.UI
             if (e.Index >= 0 && e.Index < Items.Count)
             {
                 string s = GetItemText(Items[e.Index]);
-                var r = new Rectangle(e.Bounds.X + ListTextLeft, e.Bounds.Y, e.Bounds.Width - ListTextLeft, e.Bounds.Height);
+                int textLeft = e.Bounds.X + ListTextLeft;
+                // A chip of the choice's own colours before its name (the theme picker: each theme in its page, accent and
+                // second accent), round 65.
+                if (ItemSwatch != null)
+                {
+                    DrawSwatch(e.Graphics, e.Index, textLeft, e.Bounds.Y + e.Bounds.Height / 2, fg);
+                    textLeft += SwatchRoom;
+                }
+                var r = new Rectangle(textLeft, e.Bounds.Y, Math.Max(1, e.Bounds.Right - textLeft), e.Bounds.Height);
                 // A row of the open list may be drawn in a font of its own (a font picker shows each font
                 // in itself); the closed box keeps the page's font, so it lines up with its neighbours.
                 Font rowFont = null;
@@ -630,6 +731,54 @@ namespace AutoClicker.UI
         /// them alive while the box is (they are asked for on every draw).
         /// </summary>
         internal Func<int, Font> ItemFont { get; set; }
+
+        /// <summary>
+        /// The colours of choice N, drawn as a small chip before its name — in the open list and in the closed box (round
+        /// 65: the theme picker, each theme as page · accent · second accent). Null for none. Asked for on every draw: the
+        /// caller keeps the colours (they are cheap to hand back).
+        /// </summary>
+        internal Func<int, Color[]> ItemSwatch
+        {
+            get => _itemSwatch;
+            set { _itemSwatch = value; Invalidate(); UpdateClosedTip(); }
+        }
+        private Func<int, Color[]> _itemSwatch;
+
+        /// <summary>The chip's height and width, in screen pixels (they follow the font, so they scale with the screen).</summary>
+        private int SwatchHeight => Math.Max(8, (int)Math.Round(Font.Height * 0.62));
+        private int SwatchWidth => SwatchHeight * 2 + SwatchHeight / 2;
+
+        /// <summary>What the chip takes before a choice's name (0 without one): its width and a gap.</summary>
+        internal int SwatchRoom => _itemSwatch == null ? 0 : SwatchWidth + Math.Max(4, Font.Height / 3);
+
+        /// <summary>
+        /// The chip of choice <paramref name="index"/>, its left edge at <paramref name="left"/>, centred on
+        /// <paramref name="midY"/>: the first colour fills a rounded box, the second and third are dots on it; outlined in
+        /// <paramref name="ink"/> (the row's text colour, faint) so a chip as dark as the row still has an edge.
+        /// </summary>
+        private void DrawSwatch(Graphics g, int index, int left, int midY, Color ink)
+        {
+            Color[] c;
+            try { c = _itemSwatch?.Invoke(index); } catch { c = null; }
+            if (c == null || c.Length == 0) { return; }
+            int h = SwatchHeight, w = SwatchWidth;
+            var box = new Rectangle(left, midY - h / 2, w, h);
+            SmoothingMode was = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            try
+            {
+                using (var path = ModernPaint.Rounded(box, Math.Max(2, h / 3)))
+                {
+                    using (var b = new SolidBrush(c[0])) { g.FillPath(b, path); }
+                    using (var pen = new Pen(Color.FromArgb(110, ink), 1f)) { g.DrawPath(pen, path); }
+                }
+                int d = Math.Max(4, h - Math.Max(3, h / 3));
+                int y = midY - d / 2;
+                if (c.Length > 1) { using (var b = new SolidBrush(c[1])) { g.FillEllipse(b, box.Right - d - Math.Max(2, h / 4), y, d, d); } }
+                if (c.Length > 2) { using (var b = new SolidBrush(c[2])) { g.FillEllipse(b, box.Right - 2 * d - Math.Max(3, h / 3), y, d, d); } }
+            }
+            finally { g.SmoothingMode = was; }
+        }
 
         // How a choice is drawn, in the open list and in the closed box. NoPrefix: a choice is shown as
         // written. Without it a lone "&" — in a profile, macro or device name — was taken for a shortcut
@@ -650,13 +799,15 @@ namespace AutoClicker.UI
             {
                 widest = Math.Max(widest, UiFactory.Measure96(GetItemText(item), Font, 0, ItemFlags & ~TextFormatFlags.EndEllipsis).Width);
             }
-            return Math.Max(minWidth, widest + ClosedArrowZone + 2);
+            // The chip before each name, in 100% units like the rest (it follows the font, which is already the screen's).
+            int swatch = (int)Math.Ceiling(SwatchRoom / Math.Max(1f, UiFactory.BuildScale));
+            return Math.Max(minWidth, widest + swatch + ClosedArrowZone + 2);
         }
 
-        /// <summary>How wide <paramref name="choice"/> is as drawn (for the layout checks).</summary>
+        /// <summary>How wide <paramref name="choice"/> is as drawn, its chip included (for the layout checks).</summary>
         internal int ChoiceWidth(string choice) =>
             TextRenderer.MeasureText(choice ?? string.Empty, Font, new Size(int.MaxValue, int.MaxValue),
-                ItemFlags & ~TextFormatFlags.EndEllipsis).Width;
+                ItemFlags & ~TextFormatFlags.EndEllipsis).Width + SwatchRoom;
 
         /// <summary>The room the CLOSED box draws its choice in (see PaintClosedCombo).</summary>
         internal int ClosedTextRoom => Math.Max(1, Width - ClosedArrowZone);
@@ -701,12 +852,21 @@ namespace AutoClicker.UI
                     int max = Width;
                     if (IsHandleCreated)
                     {
+                        // As wide as the screen, not only the room to the right of the box: ListKeeper moves an open list
+                        // that would run past the screen's right edge left until it ends on the screen (Windows itself
+                        // opens it at the box's left whatever its width, past the edge — measured, round 65). At 175% and
+                        // 200% a long choice ("Relatif à la caméra sans modification…", 786 px) was cut in the open list
+                        // of a box in the right half of the page.
                         Rectangle wa = Screen.FromControl(this).WorkingArea;
-                        max = Math.Max(Width, wa.Right - PointToScreen(Point.Empty).X - 4);
+                        max = Math.Max(Width, wa.Width - 8);
                     }
                     else
                     {
-                        max = Math.Max(Width, 640);
+                        // No window yet (a tab not visited — the start-up layout check measures those): the same answer it
+                        // will have, the width of the screen the window is on. Screen.FromControl would make the window.
+                        Form form = FindForm();
+                        Screen screen = form != null && form.IsHandleCreated ? Screen.FromHandle(form.Handle) : Screen.PrimaryScreen;
+                        max = Math.Max(Width, (screen?.WorkingArea.Width ?? 648) - 8);
                     }
                     return Math.Max(Width, Math.Min(want, max));
                 }
@@ -853,7 +1013,13 @@ namespace AutoClicker.UI
                 : Text;
             if (!string.IsNullOrEmpty(s))
             {
-                var tr = new Rectangle(ClosedTextLeft, 0, ClosedTextRoom, Height);
+                int left = ClosedTextLeft;
+                if (_itemSwatch != null && SelectedIndex >= 0)
+                {
+                    DrawSwatch(g, SelectedIndex, left, Height / 2, Enabled ? text : muted);
+                    left += SwatchRoom;
+                }
+                var tr = new Rectangle(left, 0, Math.Max(1, ClosedTextRoom - (left - ClosedTextLeft)), Height);
                 TextRenderer.DrawText(g, s, Font, tr, Enabled ? text : muted, ItemFlags);
             }
 
@@ -1206,15 +1372,17 @@ namespace AutoClicker.UI
             double t = _max > _min ? (_value - _min) / (double)(_max - _min) : 0;
             int tx = PadX + (int)Math.Round(t * w);
 
-            // Tick marks under the track (subtle, like a ruler).
-            if (TickFrequency > 0 && _max > _min)
+            // Tick marks under the track (subtle, like a ruler) — ending at the bottom edge in a slider too short for all of
+            // them (the 22 px ones drew 2 px past it).
+            float tickEnd = Math.Min(cy + 12f, Height - 0.5f);
+            if (TickFrequency > 0 && _max > _min && tickEnd > cy + 8)
             {
                 using (var tp = new Pen(tickCol))
                 {
                     for (long v = _min; v <= _max; v += TickFrequency)
                     {
                         int x = PadX + (int)Math.Round((v - _min) / (double)(_max - _min) * w);
-                        g.DrawLine(tp, x, cy + 8, x, cy + 12);
+                        g.DrawLine(tp, x, cy + 8, x, tickEnd);
                     }
                 }
             }
@@ -1244,19 +1412,34 @@ namespace AutoClicker.UI
             // slider is hovered, focused or being dragged.
             int r = active ? 9 : 8;
 
-            // Soft drop shadow for depth.
+            // Nothing from here on may reach past the control's edges: whatever crosses one is cut off straight there. The
+            // glow below was a 32 px circle, and three of the four sliders are 22 px tall (Window opacity, the background's
+            // Dim, the overlay's opacity) with the ends of the track 10 px from the sides — so a hovered or focused thumb sat
+            // in a faint SQUARE: the glow's top and bottom cut flat at every value, and its side too at either end (the
+            // user's "point with square", Window opacity at 100 %, 2026-12-11). The room round the thumb's centre, out to
+            // the outer edge of the control's last pixels:
+            float roomUp = cy + 0.5f, roomDown = Height - 0.5f - cy;
+            float roomLeft = tx + 0.5f, roomRight = Width - 0.5f - tx;
+
+            // Soft drop shadow for depth: 2 px lower, or as far as the room under the thumb allows.
+            float drop = Math.Max(0f, Math.Min(2f, roomDown - r));
             using (var sh = new SolidBrush(Color.FromArgb(70, 0, 0, 0)))
             {
-                g.FillEllipse(sh, tx - r, cy - r + 2, r * 2, r * 2);
+                g.FillEllipse(sh, tx - r, cy - r + drop, r * 2, r * 2);
             }
 
-            // Accent glow halo (active only).
-            if (active)
+            // Accent glow halo (active only): 7 px round the thumb where there is room, and only as far as the room goes
+            // where there isn't. An ellipse that fits inside the control on every side, lit from the thumb's centre and
+            // clear at its rim, so it always fades out before an edge: wider than tall in a 22 px slider, one-sided at the
+            // ends of the track.
+            if (active && Math.Min(Math.Min(roomLeft, roomRight), Math.Min(roomUp, roomDown)) > r)
             {
-                int gr = r + 7;
+                float reach = r + 7;
+                float left = tx - Math.Min(reach, roomLeft), right = tx + Math.Min(reach, roomRight);
+                float top = cy - Math.Min(reach, roomUp), bottom = cy + Math.Min(reach, roomDown);
                 using (var gp = new GraphicsPath())
                 {
-                    gp.AddEllipse(tx - gr, cy - gr, gr * 2, gr * 2);
+                    gp.AddEllipse(left, top, right - left, bottom - top);
                     using (var glow = new PathGradientBrush(gp)
                     {
                         CenterColor = Color.FromArgb(120, accent),

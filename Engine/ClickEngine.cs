@@ -392,7 +392,9 @@ namespace AutoClicker.Engine
         /// Pauses an active run. The worker stops actuating but the thread stays
         /// alive, so a later <see cref="Resume"/> continues without restarting.
         /// </summary>
-        public void Pause()
+        /// <param name="quietly">Round 61: a moment's pause of Tempo's own (anti-AFK's key press, every few minutes with a short
+        /// interval) — logged for Live debug only, not to the file.</param>
+        public void Pause(bool quietly = false)
         {
             lock (_sync)
             {
@@ -409,11 +411,13 @@ namespace AutoClicker.Engine
                 SetState(EngineState.Paused);
             }
 
-            Logger.Info("[Clicker] engine paused.");
+            if (quietly) { Logger.Debug("[Clicker] engine paused for a moment."); }
+            else { Logger.Info("[Clicker] engine paused."); }
         }
 
         /// <summary>Resumes a paused run, realigning the interval schedule.</summary>
-        public void Resume()
+        /// <param name="quietly">The end of a <see cref="Pause(bool)"/> made quietly: logged for Live debug only.</param>
+        public void Resume(bool quietly = false)
         {
             lock (_sync)
             {
@@ -428,7 +432,8 @@ namespace AutoClicker.Engine
                 SetState(EngineState.Running);
             }
 
-            Logger.Info("[Clicker] engine resumed.");
+            if (quietly) { Logger.Debug("[Clicker] engine resumed."); }
+            else { Logger.Info("[Clicker] engine resumed."); }
         }
 
         /// <summary>Pauses if running, resumes if paused. No-op when idle.</summary>

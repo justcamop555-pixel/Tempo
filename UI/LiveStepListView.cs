@@ -41,7 +41,9 @@ namespace AutoClicker.UI
             {
                 _rowSource = value;
                 VirtualMode = value != null;
-                ShowItemToolTips = value != null;   // a grouped row names the steps it covers
+                // A grouped row names the steps it covers: shown by TipStyle, whichever window is active (round 54 — the
+                // list view's own row tip came up only once the window had been clicked).
+                if (value != null) { TipStyle.ItemTips(this); }
             }
         }
         private Func<int, ListViewItem> _rowSource;

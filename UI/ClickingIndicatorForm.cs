@@ -90,7 +90,8 @@ namespace AutoClicker.UI
         /// <summary>Updates the live "N clicks · X CPS" text shown in the badge.</summary>
         public void SetStats(long clicks, double cps)
         {
-            string next = Utils.Localization.F("{0} clicks", clicks.ToString("N0")) + $"   \u00B7   {cps:0.0} CPS";
+            string next = Utils.Localization.F("{0} clicks", clicks.ToString("N0", Utils.Localization.NumberCulture))
+                          + "   \u00B7   " + cps.ToString("0.0", Utils.Localization.NumberCulture) + " CPS";
             if (next != _stats)
             {
                 _stats = next;
@@ -313,8 +314,8 @@ namespace AutoClicker.UI
         public void SetStats(long clicks, double cps, long elapsedSeconds)
         {
             var parts = new System.Collections.Generic.List<string>(3);
-            if (_showClicks) { parts.Add(Utils.Localization.F("{0} clicks", clicks.ToString("N0"))); }
-            if (_showCps) { parts.Add($"{cps:0.0} CPS"); }
+            if (_showClicks) { parts.Add(Utils.Localization.F("{0} clicks", clicks.ToString("N0", Utils.Localization.NumberCulture))); }
+            if (_showCps) { parts.Add(cps.ToString("0.0", Utils.Localization.NumberCulture) + " CPS"); }
             if (_showElapsed && elapsedSeconds >= 0)
             {
                 var t = TimeSpan.FromSeconds(elapsedSeconds);

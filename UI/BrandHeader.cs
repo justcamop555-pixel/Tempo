@@ -71,6 +71,17 @@ namespace AutoClicker.UI
 
             // Pick up a logo the user sets (or clears) in About, without a restart.
             Utils.CustomLogo.Changed += OnCustomLogoChanged;
+
+            // The caption buttons say what they do, as Windows' own do (round 54: drawn here, they had no tip at all).
+            TipStyle.PartTips(this, pt =>
+            {
+                int b = ButtonAt(pt);
+                if (b < 0) { return null; }
+                string text = b == 0 ? Utils.Localization.T("Minimise")
+                            : b == 1 ? Utils.Localization.T(WindowMaximized ? "Restore" : "Maximise")
+                            : Utils.Localization.T("Close");
+                return (b, text);
+            });
         }
 
         private void OnCustomLogoChanged()

@@ -34,9 +34,9 @@
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\tempo.ico</ApplicationIcon>
-    <Version>1.0.329</Version>
-    <AssemblyVersion>1.0.329.0</AssemblyVersion>
-    <FileVersion>1.0.329.0</FileVersion>
+    <Version>1.0.330</Version>
+    <AssemblyVersion>1.0.330.0</AssemblyVersion>
+    <FileVersion>1.0.330.0</FileVersion>
     <Company>Tempo Project</Company>
     <Product>Tempo</Product>
     <AssemblyTitle>Tempo</AssemblyTitle>
@@ -261,6 +261,18 @@
       the folder layout.
     -->
     <EmbeddedResource Include="uninstall.cmd" LogicalName="Tempo.uninstall.cmd" />
+  </ItemGroup>
+
+  <!--
+    Microsoft's Visual C++ runtime (round 47), for Whisper.net's native engine: whisper.dll and ggml*.dll import
+    MSVCP140, VCRUNTIME140, VCRUNTIME140_1 and VCOMP140, which Windows does not ship — a fresh Windows or a virtual
+    machine without the Visual C++ Redistributable could not load the engine at all. Microsoft's own redistributable
+    files, copied from Visual Studio 18's VC\Redist\MSVC\14.52.37025\x64 (Microsoft.VC145.CRT and Microsoft.VC145.OpenMP),
+    version 14.52.37029.0, signed by Microsoft. Unpacked with the rest (IncludeAllContentForSelfExtract) into vcrt\ and
+    loaded by Utils/VcRuntime.cs only when Windows' own copies are missing or older.
+  -->
+  <ItemGroup>
+    <None Include="Native\vcrt\*.dll" Link="vcrt\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--

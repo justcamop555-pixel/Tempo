@@ -527,7 +527,7 @@ namespace AutoClicker.UI
                 {
                     // A taller box with the newest line still at its foot, not stranded mid-box.
                     _capTranscript.SelectionStart = _capTranscript.TextLength;
-                    _capTranscript.ScrollToCaret();
+                    ScrollTranscriptToBottom();
                 }
             }
             catch (Exception ex) { Logger.Swallow("FitCaptionsTranscriptToPage", ex); }
@@ -596,6 +596,9 @@ namespace AutoClicker.UI
                 if (action != null)
                 {
                     _capSpeakerActionBtn.Text = Localization.T(action);
+                    // What it switches on, in the words of that switch's own tip in Settings (round 51: it had none).
+                    Control twin = !labels ? (Control)_captionSpeakerCheck : _captionFaceCheck;
+                    if (_capTip != null && twin != null) { TipStyle.Set(_capTip, _capSpeakerActionBtn, twin.AccessibleDescription ?? ""); }
                     FitButtonToText(_capSpeakerActionBtn, 120, 12);
                     int right = _capSpeakerActionBtn.Parent != null
                         ? _capSpeakerActionBtn.Parent.ClientSize.Width - (int)Math.Round(20 * k)
@@ -736,6 +739,13 @@ namespace AutoClicker.UI
                     pill = "◌  Loading the speech model…";
                     pillColor = _theme.TextMuted;
                 }
+                else if (_captionProblem != Utils.TempoTranscriber.StartProblem.None && !_captionMirrorRunning
+                         && !(tr != null && tr.IsRunning))
+                {
+                    // Tempo's engine couldn't start and nothing stands in (round 47): "Listening…" said otherwise.
+                    pill = CaptionProblemPill(_captionProblem);
+                    pillColor = _theme.DangerText;
+                }
                 else if (_captionMirrorRunning && !(_captionReader != null && _captionReader.Found))
                 {
                     // Mirroring Windows Live Captions (chosen, or Tempo's engine fell back to it), and its
@@ -830,6 +840,11 @@ namespace AutoClicker.UI
                             sb.Append("  — ").Append(Localization.T("running behind; the GPU engine would help"));
                         }
                     }
+                    // Why the engine isn't running, in its own words, in place of the engine it would be (round 47).
+                    if (on && _captionProblemText != null && !_captionMirrorRunning && !(tr != null && (tr.IsRunning || tr.IsStarting)))
+                    {
+                        sb.Clear().Append(_captionProblemText.Replace("&", "&&"));
+                    }
                     _capEngineLine.Text = sb.ToString();
                 }
 
@@ -873,14 +888,20 @@ namespace AutoClicker.UI
                         // raw value — "Auto", in English, in every language.
                         switch (_settings.CaptionSource)
                         {
+                            // Windows 10 (and Windows 11 before 22H2) has no Live Captions: never offered as a stand-in there
+                            // (round 47), and a Windows choice runs Tempo's engine instead (ToggleCaptions).
                             case Models.CaptionSource.Windows:
-                                line = Localization.T("Will use: Windows Live Captions");
+                                line = Utils.LiveCaptionReader.IsInstalled
+                                    ? Localization.T("Will use: Windows Live Captions")
+                                    : Localization.T("Will use: Tempo's offline engine (this Windows has no Live Captions)");
                                 break;
                             case Models.CaptionSource.Tempo:
                                 line = Localization.T("Will use: Tempo's offline engine");
                                 break;
                             default:
-                                line = Localization.T("Will use: Tempo's engine, Windows if needed");
+                                line = Utils.LiveCaptionReader.IsInstalled
+                                    ? Localization.T("Will use: Tempo's engine, Windows if needed")
+                                    : Localization.T("Will use: Tempo's offline engine");
                                 break;
                         }
                     }
@@ -914,6 +935,405 @@ namespace AutoClicker.UI
                 RefreshCaptionTranscript();
             }
             catch (Exception ex) { Logger.Swallow("RefreshCaptionsTab", ex); }
+        }
+
+        // ── Why Tempo's engine isn't running (round 47) ─────────────────────────────────────────────────────────────────
+        //
+        // A tester's screenshot: "Waiting for Windows captions…" for good, on Windows 10. Tempo's engine had not started
+        // (its Whisper files need Microsoft's Visual C++ runtime, which that PC lacked — see Utils/VcRuntime.cs), the status
+        // said "missing", and any such word sent captions over to Windows Live Captions, which Windows 10 does not have. A
+        // virtual machine with no sound device went the same way and never said why. Now the engine says WHY
+        // (TempoTranscriber.LastStartProblem): Windows' captions stand in only where they exist and can help (not without a
+        // sound device), the Captions tab says what is wrong, and a sound device appearing starts captions by itself.
+
+        private Utils.TempoTranscriber.StartProblem _captionProblem;
+        /// <summary>The problem in the reader's language, for the Captions tab; null with none.</summary>
+        private string _captionProblemText;
+
+        private void ClearCaptionProblem()
+        {
+            _captionProblem = Utils.TempoTranscriber.StartProblem.None;
+            _captionProblemText = null;
+            // A start that worked, captions switched off or on, or new engine settings: the tries after a device change start
+            // over, and a problem may have its card again (round 53).
+            _captionProblemCarded = Utils.TempoTranscriber.StartProblem.None;
+            _captionRetryFailures = 0;
+            _captionRetryNotBeforeUtc = DateTime.MinValue;
+            _captionRetryInFlight = false;
+            _captionRetryChangedMeanwhile = false;
+            _captionRetryTimer?.Stop();
+        }
+
+        /// <summary>The caption source in effect: the setting, except that Windows means Tempo's own engine on a Windows that
+        /// has no Live Captions (round 47; ToggleCaptions does the same).</summary>
+        private Models.CaptionSource EffectiveCaptionSource =>
+            _settings == null ? Models.CaptionSource.Auto
+            : _settings.CaptionSource == Models.CaptionSource.Windows && !Utils.LiveCaptionReader.IsInstalled
+                ? Models.CaptionSource.Tempo
+                : _settings.CaptionSource;
+
+        private static bool IsSoundProblem(Utils.TempoTranscriber.StartProblem kind) =>
+            kind == Utils.TempoTranscriber.StartProblem.NoSoundDevice || kind == Utils.TempoTranscriber.StartProblem.NoMicrophone;
+
+        /// <summary>
+        /// Tempo's engine couldn't start (UI thread). Windows Live Captions stands in where this Windows has it and the
+        /// problem is Tempo's engine; with no sound device it would hear nothing either, and on Windows 10 there is none —
+        /// then the Captions tab and the bar say what is wrong, and captions stay on to start by themselves once a sound
+        /// device appears (ReconnectCaptionAudio).
+        /// </summary>
+        private void OnCaptionStartProblem(Utils.TempoTranscriber.StartProblem kind, string shown)
+        {
+            if (!_captionsActive || kind == Utils.TempoTranscriber.StartProblem.None) { return; }
+            if (_captionRetryInFlight) { CaptionRetryFailed(kind); }
+            _captionProblem = kind;
+            _captionProblemText = string.IsNullOrWhiteSpace(shown) ? null : shown.Trim();
+            bool sound = IsSoundProblem(kind);
+            if (CaptionProblemFallsBack(kind))
+            {
+                Utils.Logger.Info("[Captions] Tempo engine problem (" + kind + ") - auto-falling back to Windows captions.");
+                FallBackToWindowsCaptions(kind == Utils.TempoTranscriber.StartProblem.NoModel
+                    ? "No offline speech model is installed yet, so Tempo is using Windows Live Captions for now. "
+                      + "Download one with Models… on the Captions tab to caption fully offline."
+                    : "Tempo's own captions aren't available on this PC, so it switched to Windows Live Captions.");
+                return;
+            }
+            Utils.Logger.Info("[Captions] captions can't run now (" + kind + ")" + (sound
+                ? " — they start by themselves once a sound device appears."
+                : " — Windows Live Captions isn't on this version of Windows, so there is nothing to switch to."));
+            if (_captionOverlay != null && !_captionOverlay.IsDisposed)
+            {
+                _captionOverlay.SetNote(Localization.T(CaptionProblemPill(kind)));
+            }
+            // Once per problem (round 53): a try after a device change that fails the same way has nothing new to say — the bar
+            // and the Captions tab keep saying it.
+            if (!sound && _trayIcon != null && _settings != null && _settings.ShowTrayNotifications && _captionProblemText != null
+                && TakeCaptionProblemCard(kind))
+            {
+                TempoNotify(8000, "Tempo Live Captions", _captionProblemText, ToolTipIcon.Warning);
+            }
+            try { RefreshCaptionsTab(); } catch { }
+        }
+
+        /// <summary>Whether Windows Live Captions stands in for this problem: it is on this Windows, and the problem is Tempo's
+        /// engine — never the sound, which Windows' captions would not hear either.</summary>
+        internal static bool CaptionProblemFallsBack(Utils.TempoTranscriber.StartProblem kind) =>
+            kind != Utils.TempoTranscriber.StartProblem.None && !IsSoundProblem(kind) && Utils.LiveCaptionReader.IsInstalled;
+
+        /// <summary>The Captions tab's pill for a problem (English, to translate; "⚠  " first, as the others).</summary>
+        private static string CaptionProblemPill(Utils.TempoTranscriber.StartProblem kind)
+        {
+            switch (kind)
+            {
+                case Utils.TempoTranscriber.StartProblem.NoSoundDevice: return "⚠  No sound device";
+                case Utils.TempoTranscriber.StartProblem.NoMicrophone: return "⚠  No microphone";
+                case Utils.TempoTranscriber.StartProblem.NoModel: return "⚠  No speech model";
+                default: return "⚠  Captions can't start";
+            }
+        }
+
+        /// <summary>
+        /// Windows' list of sound devices changed, or its default microphone did (round 47: "wants reconnect with own personal
+        /// speakers and microphone but sometimes didn't detect new thing"). Only Windows' DEFAULT speaker changing used to bring
+        /// captions back: a speaker or microphone picked in Settings plugged in again, a microphone at all (captions on the
+        /// microphone, the own-voice filter), and a start that found no sound device were never tried again. UI thread.
+        /// </summary>
+        private void ReconnectCaptionAudio(string why)
+        {
+            if (!_captionsActive || _settings == null || EffectiveCaptionSource == Models.CaptionSource.Windows) { return; }
+            Utils.TempoTranscriber tr = _captionTranscriber;
+            if (tr != null && !tr.IsRunning && !tr.IsStarting && !_captionFellBackToWindows)
+            {
+                // A start that gave up for want of a sound device: try again once the devices have settled (round 53).
+                if (CaptionsWantRetry(tr)) { RetryCaptionsSoon(why); }
+                return;
+            }
+            NoteDeviceChangeDuringRetry(why);
+            if (tr != null && tr.IsRunning)
+            {
+                // Lost its device, or a speaker / microphone picked in Settings is back while another stood in: the engine
+                // re-resolves and reopens only when the device to hear differs, or the capture is lost.
+                try { tr.FollowDefaultDevice(); } catch { }
+            }
+            try { _voiceProfiler?.FollowDefaultDevice(); } catch { }
+        }
+
+        // ── Trying captions again after a start that found no sound device that works (round 53) ──────────────────────────
+        //
+        // A start that gave up for want of a sound device that works — none, or one that wouldn't open — was tried again on
+        // every change Windows made to its sound devices. They come in bursts (a headset connecting raises several in a second
+        // or two) and can keep coming: a Bluetooth headset that keeps dropping out, a dock, a driver that keeps resetting. A
+        // start that failed at opening the device had loaded the whole speech model first — seconds of work and hundreds of
+        // MB, on the graphics card for Whisper — to fail the same way, and on Windows 10 put up the same warning card each
+        // time. Now a try waits until the devices have been quiet for a moment, a try that fails waits longer before the next
+        // (15 s, 30 s, 1 min, 2 min, then 5 min at most; a change meanwhile is kept for then, not dropped), and the card is
+        // shown once. A start that works, captions switched off or on, or new engine settings start over (ClearCaptionProblem).
+        // Problems no sound device can fix — no speech model, the engine's own files — are not tried again on a device change.
+
+        private System.Windows.Forms.Timer _captionRetryTimer;
+        private string _captionRetryWhy;
+        private DateTime _captionRetryNotBeforeUtc;
+        private int _captionRetryFailures;
+        /// <summary>The start under way is one of these tries: its failure counts towards the wait before the next.</summary>
+        private bool _captionRetryInFlight;
+        /// <summary>The devices changed while a try was loading the model: if it fails, that change gets a try of its own.</summary>
+        private bool _captionRetryChangedMeanwhile;
+        /// <summary>The problem this session's warning card was shown for: a try failing the same way doesn't show it again.</summary>
+        private Utils.TempoTranscriber.StartProblem _captionProblemCarded;
+
+        /// <summary>How long the sound devices are left to settle before a try.</summary>
+        internal const int CaptionRetrySettleMs = 1500;
+        /// <summary>The least wait before the next try after 1, 2, 3, 4, 5 or more tries in a row that failed.</summary>
+        internal static readonly int[] CaptionRetryBackoffSeconds = { 15, 30, 60, 120, 300 };
+
+        /// <summary>Whether a change of sound devices can make a start that gave up for <paramref name="p"/> work: no sound
+        /// device, or one that wouldn't open. None — the engine isn't running and never said why — is tried, as it always was.</summary>
+        internal static bool DeviceChangeMayHelp(Utils.TempoTranscriber.StartProblem p) =>
+            IsSoundProblem(p) || p == Utils.TempoTranscriber.StartProblem.Capture || p == Utils.TempoTranscriber.StartProblem.None;
+
+        /// <summary>Captions are on, on Tempo's engine, and it isn't running (nor starting) for a reason a sound device could fix.</summary>
+        private bool CaptionsWantRetry(Utils.TempoTranscriber tr)
+        {
+            if (!_captionsActive || _settings == null || _captionFellBackToWindows
+                || EffectiveCaptionSource == Models.CaptionSource.Windows) { return false; }
+            if (tr == null || tr.IsRunning || tr.IsStarting) { return false; }
+            // What MainForm was told last (it also hears the problems found before the engine is asked: no model), else the
+            // engine's own word.
+            Utils.TempoTranscriber.StartProblem p = _captionProblem != Utils.TempoTranscriber.StartProblem.None
+                ? _captionProblem : tr.LastStartProblem;
+            return DeviceChangeMayHelp(p);
+        }
+
+        /// <summary>
+        /// The sound devices changed and captions want a try (UI thread): once they have been quiet for
+        /// <see cref="CaptionRetrySettleMs"/>, and not before the wait a failed try earned. Another change meanwhile moves the
+        /// try back to that much after it.
+        /// </summary>
+        private void RetryCaptionsSoon(string why)
+        {
+            _captionRetryWhy = why;
+            DateTime now = DateTime.UtcNow;
+            DateTime due = now.AddMilliseconds(CaptionRetrySettleMs);
+            if (_captionRetryNotBeforeUtc > due) { due = _captionRetryNotBeforeUtc; }
+            if (_captionRetryTimer == null)
+            {
+                _captionRetryTimer = new System.Windows.Forms.Timer();
+                _captionRetryTimer.Tick += (s, e) =>
+                {
+                    _captionRetryTimer.Stop();
+                    RetryCaptionsNow();
+                };
+            }
+            _captionRetryTimer.Stop();
+            _captionRetryTimer.Interval = (int)Math.Max(50, Math.Min(int.MaxValue, (due - now).TotalMilliseconds));
+            _captionRetryDueUtc = due;
+            _captionRetryTimer.Start();
+        }
+
+        /// <summary>When the try <see cref="RetryCaptionsSoon"/> set up is due (Live debug).</summary>
+        private DateTime _captionRetryDueUtc;
+
+        /// <summary>
+        /// Live debug (round 56): why captions that are on are not running — the problem the engine gave — and where the tries
+        /// after a change of sound devices stand (round 53): a try due and why, one loading now, how many failed in a row, the
+        /// least wait before the next, and whether the warning card was shown. Silent while captions run, are off, or are
+        /// handed to Windows' own captions.
+        /// </summary>
+        private void AppendCaptionProblemStats(StringBuilder sb)
+        {
+            Utils.TempoTranscriber tr = _captionTranscriber;
+            if (!_captionsActive || _captionFellBackToWindows || (tr != null && tr.IsRunning)) { return; }
+            const Utils.TempoTranscriber.StartProblem none = Utils.TempoTranscriber.StartProblem.None;
+            Utils.TempoTranscriber.StartProblem p = _captionProblem != none ? _captionProblem : tr != null ? tr.LastStartProblem : none;
+            bool due = _captionRetryTimer != null && _captionRetryTimer.Enabled;
+            if (p == none && !due && !_captionRetryInFlight && _captionRetryFailures == 0) { return; }
+            sb.Append("  Caption problem: ").Append(p == none ? "none given" : p.ToString());
+            if (p != none)
+            {
+                sb.Append(DeviceChangeMayHelp(p)
+                    ? " · they start again by themselves when the sound devices change"
+                    : " · a change of sound devices cannot help, so none starts them again");
+            }
+            if (_captionRetryInFlight && tr != null && tr.IsStarting)
+            {
+                sb.Append(" · a try is starting now (after: ").Append(_captionRetryWhy ?? "?").Append(')');
+            }
+            else if (due)
+            {
+                double inS = Math.Max(0, (_captionRetryDueUtc - DateTime.UtcNow).TotalSeconds);
+                sb.Append(" · the next try in ").Append(Math.Ceiling(inS).ToString("0", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(" s (after: ").Append(_captionRetryWhy ?? "?").Append(')');
+            }
+            if (_captionRetryFailures > 0)
+            {
+                sb.Append(" · ").Append(_captionRetryFailures).Append(" tr").Append(_captionRetryFailures == 1 ? "y" : "ies").Append(" failed in a row");
+                double wait = (_captionRetryNotBeforeUtc - DateTime.UtcNow).TotalSeconds;
+                if (wait > 0 && !due)
+                {
+                    sb.Append(", the next waits ").Append(Math.Ceiling(wait).ToString("0", System.Globalization.CultureInfo.InvariantCulture))
+                      .Append(" s at least");
+                }
+            }
+            if (_captionProblemCarded != none) { sb.Append(" · its warning card was shown"); }
+            sb.AppendLine();
+        }
+
+        /// <summary>
+        /// The sound devices changed while a try is loading the model: should it fail, this change gets a try of its own —
+        /// none is lost (the device it waited for may have been the one still connecting). True when one was under way.
+        /// </summary>
+        private bool NoteDeviceChangeDuringRetry(string why)
+        {
+            Utils.TempoTranscriber tr = _captionTranscriber;
+            if (!_captionRetryInFlight || tr == null || !tr.IsStarting) { return false; }
+            _captionRetryWhy = why;
+            _captionRetryChangedMeanwhile = true;
+            return true;
+        }
+
+        /// <summary>The try itself, if captions still want it: they may have been switched off, or started, meanwhile.</summary>
+        private void RetryCaptionsNow()
+        {
+            try
+            {
+                if (IsDisposed || _reallyClosing || !CaptionsWantRetry(_captionTranscriber)) { return; }
+                Utils.Logger.Info("[Captions] the sound devices changed (" + (_captionRetryWhy ?? "?") + ") — starting captions again"
+                                  + (_captionRetryFailures > 0 ? " (try " + (_captionRetryFailures + 1) + " in a row)" : "") + ".");
+                _captionRetryChangedMeanwhile = false;
+                _captionRetryInFlight = true;
+                if (CaptionRetryStartForTest != null) { CaptionRetryStartForTest(this); }
+                else { StartTempoCaptions(); }
+            }
+            catch (Exception ex) { Logger.Swallow("RetryCaptionsNow", ex); }
+        }
+
+        /// <summary>Test seam: what a try starts, instead of the engine (a harness has no model to load). Tempo never sets it.</summary>
+        internal static Action<MainForm> CaptionRetryStartForTest;
+
+        /// <summary>Whether this problem's warning card is due — once per problem until captions start over — and takes it.</summary>
+        private bool TakeCaptionProblemCard(Utils.TempoTranscriber.StartProblem kind)
+        {
+            if (kind == _captionProblemCarded) { return false; }
+            _captionProblemCarded = kind;
+            return true;
+        }
+
+        /// <summary>A try after a device change failed (OnCaptionStartProblem): the next one waits longer. A change that came
+        /// while it loaded gets its own try, at that time.</summary>
+        private void CaptionRetryFailed(Utils.TempoTranscriber.StartProblem kind)
+        {
+            _captionRetryInFlight = false;
+            _captionRetryFailures++;
+            int wait = CaptionRetryBackoffSeconds[Math.Min(_captionRetryFailures, CaptionRetryBackoffSeconds.Length) - 1];
+            _captionRetryNotBeforeUtc = DateTime.UtcNow.AddSeconds(wait);
+            Utils.Logger.Info("[Captions] that try failed too (" + kind + ", " + _captionRetryFailures + " in a row) — the next waits for "
+                              + "the sound devices to change, and " + wait + " s at least.");
+            if (_captionRetryChangedMeanwhile)
+            {
+                _captionRetryChangedMeanwhile = false;
+                RetryCaptionsSoon(_captionRetryWhy);
+            }
+        }
+
+        // ── Memory (round 47): "some users notice Tempo ate RAM too much (4-8 GB PCs) because live caption is running" ──
+        //
+        // Measured (scratchpad/ramcheck): Nemotron's speech model is ~780 MB while it runs, Whisper Base ~150 MB, Large Turbo
+        // Compact ~555 MB; the face AI and voice prints ~90 MB more. All of it goes when captions stop and none of it grows from
+        // one session to the next — but Windows' ML runtime keeps ~90 MB of it in Tempo's working set, which is what Task
+        // Manager shows. So: a word at the start when the model needs more than the PC has free, and the memory handed back
+        // to Windows a few seconds after captions stop.
+
+        private bool _captionMemoryWarned;
+        private System.Windows.Forms.Timer _captionTrimTimer;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct CaptionMemoryStatus
+        {
+            public uint dwLength, dwMemoryLoad;
+            public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GlobalMemoryStatusEx")]
+        private static extern bool CaptionGlobalMemoryStatusEx(ref CaptionMemoryStatus status);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "SetProcessWorkingSetSize")]
+        private static extern bool CaptionSetWorkingSet(IntPtr process, IntPtr min, IntPtr max);
+
+        private static string MemoryText(long mb) =>
+            mb >= 1024 ? (mb / 1024.0).ToString("0.0", Localization.NumberCulture) + " GB" : mb + " MB";
+
+        /// <summary>
+        /// Before the model loads: when it needs more memory than this PC has free (with 0.5 GB to spare for everything else),
+        /// says so once per session, with what would use less. Nothing is changed by itself: the model is the user's choice.
+        /// </summary>
+        private void WarnIfLowMemoryForModel(string modelPath, bool onGpu)
+        {
+            try
+            {
+                long need = Utils.WhisperModelManager.EstimatedMemoryMb(modelPath, onGpu);
+                var ms = new CaptionMemoryStatus { dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf<CaptionMemoryStatus>() };
+                if (need <= 0 || !CaptionGlobalMemoryStatusEx(ref ms)) { return; }
+                long free = (long)(ms.ullAvailPhys / 1048576), total = (long)(ms.ullTotalPhys / 1048576);
+                Logger.Info("[Captions] memory: the speech model needs about " + need + " MB; " + free + " MB of " + total + " MB free.");
+                if (free >= need + 512 || _captionMemoryWarned) { return; }
+                _captionMemoryWarned = true;
+                Logger.Warn("[Captions] little memory free for the speech model (" + free + " MB free, about " + need + " MB needed).");
+                TempoNotify(9000, "Tempo Live Captions",
+                    Localization.F("Tempo's speech model needs about {0} of memory and this PC has {1} free, so captions may slow it down. "
+                                   + "A smaller model uses less — Base needs about 150 MB (Models… on the Captions tab).",
+                                   MemoryText(need), MemoryText(free)),
+                    ToolTipIcon.Warning);
+            }
+            catch (Exception ex) { Logger.Swallow("WarnIfLowMemoryForModel", ex); }
+        }
+
+        /// <summary>
+        /// A few seconds after captions stop (the engine frees its model on its own thread once its last decode returns), the
+        /// memory goes back to Windows: a full collection, then the working set handed back. Skipped if captions came back on.
+        /// </summary>
+        private void ScheduleCaptionMemoryTrim()
+        {
+            if (_captionTrimTimer == null)
+            {
+                _captionTrimTimer = new System.Windows.Forms.Timer { Interval = 8000 };
+                _captionTrimTimer.Tick += (s, e) =>
+                {
+                    _captionTrimTimer.Stop();
+                    if (_captionsActive) { return; }
+                    try
+                    {
+                        long before;
+                        using (var me = System.Diagnostics.Process.GetCurrentProcess()) { before = me.WorkingSet64 / 1048576; }
+                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                        GC.Collect(2, GCCollectionMode.Forced, true, true);
+                        GC.WaitForPendingFinalizers();
+                        using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                        {
+                            CaptionSetWorkingSet(me.Handle, (IntPtr)(-1), (IntPtr)(-1));
+                            me.Refresh();
+                            Logger.Info("[Captions] memory handed back after captions stopped: working set " + before + " MB → "
+                                        + (me.WorkingSet64 / 1048576) + " MB.");
+                        }
+                    }
+                    catch (Exception ex) { Logger.Swallow("CaptionMemoryTrim", ex); }
+                };
+            }
+            _captionTrimTimer.Stop();
+            _captionTrimTimer.Start();
+        }
+
+        /// <summary>Windows' default microphone changed: the own-voice filter listens to the new one (round 47).</summary>
+        private void FollowMicrophoneForCaptions(string micName)
+        {
+            if (!_captionsActive) { return; }
+            // Wanted as at the start (StartTempoCaptions): own-voice filtering, captions on the speakers.
+            bool wantOwnVoice = _settings != null && _settings.CaptionFilterOwnVoice && _settings.CaptionCaptureMode != 2;
+            if (_selfVoiceGuard != null && wantOwnVoice && _captionTranscriber != null && _captionTranscriber.IsRunning)
+            {
+                try { _selfVoiceGuard.Stop(); _selfVoiceGuard.Start(); } catch { }
+                Utils.Logger.Info("[OwnVoice] the microphone changed (" + (micName ?? "none") + ") — "
+                                  + (_selfVoiceGuard.Running ? "listening to it now." : "no microphone to listen to."));
+            }
+            ReconnectCaptionAudio("microphone " + (micName ?? "gone"));
         }
 
         /// <summary>
@@ -996,26 +1416,37 @@ namespace AutoClicker.UI
                 // seconds until the next caption. While something is selected the box also stays put.
                 int selStart = _capTranscript.SelectionStart;
                 string selText = _capTranscript.SelectionLength > 0 ? _capTranscript.SelectedText : null;
-                int firstRow = selText != null ? FirstVisibleTranscriptRow() : 0;
-                _capTranscript.Rtf = BuildTranscriptRtf();
-                if (selText != null)
+                // Always (round 47): replacing the text puts the box back at its TOP. Kept only for a selection, a reader
+                // a little way up was thrown to the oldest lines by every new caption — draft words revise the last line
+                // about twice a second — and the newest sentence went out of sight ("didn't reach new sentence").
+                int firstRow = FirstVisibleTranscriptRow();
+                // And nothing painted in between (round 47, "fix flicker"): the box drew itself at the top, then at the
+                // bottom, on every caption.
+                SetTranscriptRedraw(false);
+                try
                 {
-                    RestoreTranscriptSelection(selStart, selText, firstRow);
-                    atBottom = false;
+                    _capTranscript.Rtf = BuildTranscriptRtf();
+                    if (selText != null)
+                    {
+                        RestoreTranscriptSelection(selStart, selText, firstRow);
+                        atBottom = false;
+                    }
+                    if (atBottom)
+                    {
+                        _capTranscript.SelectionStart = _capTranscript.TextLength;
+                        ScrollTranscriptToBottom();
+                        _capNewBelow = 0;
+                    }
+                    else
+                    {
+                        if (selText == null) { ScrollTranscriptToRow(firstRow); }
+                        // Reading back through the transcript: say how much has landed since,
+                        // rather than leaving new speech to be discovered by scrolling down.
+                        int now = CountRenderedLines(text);
+                        if (now > wasShowing) { _capNewBelow += now - wasShowing; }
+                    }
                 }
-                if (atBottom)
-                {
-                    _capTranscript.SelectionStart = _capTranscript.TextLength;
-                    _capTranscript.ScrollToCaret();
-                    _capNewBelow = 0;
-                }
-                else
-                {
-                    // Reading back through the transcript: say how much has landed since,
-                    // rather than leaving new speech to be discovered by scrolling down.
-                    int now = CountRenderedLines(text);
-                    if (now > wasShowing) { _capNewBelow += now - wasShowing; }
-                }
+                finally { SetTranscriptRedraw(true); }
                 UpdateTranscriptNewBelow();
             }
             catch (Exception ex) { Logger.Swallow("RefreshCaptionTranscript", ex); }
@@ -1490,7 +1921,7 @@ namespace AutoClicker.UI
             double delay = engineDelay >= 0 ? engineDelay + CaptionBarLagSeconds() : t.EstimatedDelaySeconds;
             // Translated piece by piece, like the engine line (it was English in every language).
             var sb = new StringBuilder();
-            sb.Append(Localization.F("Delay ~{0} s behind", delay.ToString("0.0")));
+            sb.Append(Localization.F("Delay ~{0} s behind", delay.ToString("0.0", Localization.NumberCulture)));
             if (t.CurrentDecodeSeconds >= 4)
             {
                 sb.Append("  ·  ").Append(Localization.F("frozen {0} s in one decode", (int)t.CurrentDecodeSeconds));
@@ -1499,7 +1930,7 @@ namespace AutoClicker.UI
             {
                 // Two decimals: at one, 0.96 printed as "1.0× real time" in the calm colour while
                 // 1.00 printed the same "1.0×" in the warning colour.
-                sb.Append("  ·  ").Append(Localization.F("{0}× real time", rtf.ToString("0.00")));
+                sb.Append("  ·  ").Append(Localization.F("{0}× real time", rtf.ToString("0.00", Localization.NumberCulture)));
             }
             if (t.BacklogDroppedSeconds > 0.5)
             {
@@ -2403,7 +2834,7 @@ namespace AutoClicker.UI
             {
                 _capTranscript.SelectionStart = _capTranscript.TextLength;
                 _capTranscript.SelectionLength = 0;
-                _capTranscript.ScrollToCaret();
+                ScrollTranscriptToBottom();
             }
             catch { }
             _capNewBelow = 0;
@@ -2474,12 +2905,65 @@ namespace AutoClicker.UI
         {
             try
             {
+                // By the scroll bar (round 47): it counts the box's real rows, whatever their size. Counting rows of the
+                // box's Font missed the transcript's own sizes (its RTF sets them), so following the newest line could stop
+                // by itself.
+                var si = new TranscriptScrollInfo { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<TranscriptScrollInfo>(), fMask = SifAll };
+                if (GetScrollInfo(_capTranscript.Handle, SbVert, ref si))
+                {
+                    if (si.nPage == 0 || si.nMax - si.nMin + 1 <= (int)si.nPage) { return true; }   // it all fits
+                    int slack = Math.Max(4, _capTranscript.Font.Height / 2);
+                    return si.nPos + (int)si.nPage >= si.nMax - slack;
+                }
                 int visibleLines = Math.Max(1, _capTranscript.ClientSize.Height / Math.Max(1, _capTranscript.Font.Height));
                 int firstVisible = _capTranscript.GetLineFromCharIndex(_capTranscript.GetCharIndexFromPosition(new Point(1, 1)));
                 int lastLine = _capTranscript.GetLineFromCharIndex(Math.Max(0, _capTranscript.TextLength - 1));
                 return firstVisible + visibleLines >= lastLine;
             }
             catch { return true; }
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct TranscriptScrollInfo
+        {
+            public uint cbSize, fMask;
+            public int nMin, nMax;
+            public uint nPage;
+            public int nPos, nTrackPos;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hwnd, int bar, ref TranscriptScrollInfo info);
+
+        private const int SbVert = 1, SifAll = 0x17, WmVScrollTranscript = 0x0115, SbBottom = 7, WmSetRedrawTranscript = 0x000B;
+
+        /// <summary>The newest line in view, wholly (SB_BOTTOM; ScrollToCaret could leave a wrapped last line half below).</summary>
+        private void ScrollTranscriptToBottom()
+        {
+            try { SendMessagePtr(_capTranscript.Handle, WmVScrollTranscript, (IntPtr)SbBottom, IntPtr.Zero); }
+            catch { try { _capTranscript.ScrollToCaret(); } catch { } }
+        }
+
+        /// <summary>Back to the row that was on top before the box's text was replaced.</summary>
+        private void ScrollTranscriptToRow(int row)
+        {
+            try
+            {
+                int now = FirstVisibleTranscriptRow();
+                if (now != row) { SendMessagePtr(_capTranscript.Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)(row - now)); }
+            }
+            catch { }
+        }
+
+        /// <summary>No painting while the transcript's text is replaced and scrolled back; one paint after.</summary>
+        private void SetTranscriptRedraw(bool on)
+        {
+            try
+            {
+                SendMessagePtr(_capTranscript.Handle, WmSetRedrawTranscript, (IntPtr)(on ? 1 : 0), IntPtr.Zero);
+                if (on) { _capTranscript.Invalidate(); }
+            }
+            catch { }
         }
 
         /// <summary>A speaker's colour as text in the transcript box: the bar's colour, made readable on the box.</summary>

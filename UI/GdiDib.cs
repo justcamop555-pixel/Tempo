@@ -73,6 +73,15 @@ namespace AutoClicker.UI
         /// <summary>
         /// Shows this picture as <paramref name="hwnd"/>'s content at <paramref name="screen"/>, <paramref name="alpha"/>
         /// (0..255) over all of it. <paramref name="perPixelAlpha"/>: the picture's own alpha counts (premultiplied).
+        ///
+        /// Safe from any thread for a window already at that place and size: filmed on the real screen (2026-12-06,
+        /// scratchpad/tabfilm), a new picture handed over from another thread took about 0.2 ms and was on the screen at
+        /// once, even while the window's own thread was busy and answered no message at all. The tab switch's frames are
+        /// drawn on a thread of their own that way (SwitchCurtain).
+        ///
+        /// The place and size are always given, even when neither changes. Left out (NULL — which Windows documents as
+        /// "not changing"), the call returns TRUE and the screen never shows the new picture: round 59 handed the tab
+        /// switch's frames over like that, and the user saw the old page stand still and then the new one in one jump.
         /// </summary>
         public bool Push(IntPtr hwnd, Point screen, byte alpha, bool perPixelAlpha)
         {
@@ -82,6 +91,13 @@ namespace AutoClicker.UI
             var src = new POINT();
             var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = alpha, AlphaFormat = (byte)(perPixelAlpha ? 1 : 0) };
             return UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, Dc, ref src, 0, ref blend, ULW_ALPHA);
+        }
+
+        /// <summary>Every pixel set to <paramref name="color"/> (alpha 0: for drawing with a constant alpha only).</summary>
+        public void Fill(Color color)
+        {
+            int bgr = color.B | (color.G << 8) | (color.R << 16);
+            for (int i = 0; i < Width * Height; i++) { Marshal.WriteInt32(Bits, i * 4, bgr); }
         }
 
         /// <summary>
@@ -150,5 +166,7 @@ namespace AutoClicker.UI
         [DllImport("user32.dll", SetLastError = true, EntryPoint = "UpdateLayeredWindow")]
         private static extern bool UpdateLayeredWindowMove(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, IntPtr psize,
                                                            IntPtr hdcSrc, IntPtr pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+        // NOT a new picture with a NULL place and size ("if the size of the window is not changing, psize can be NULL"):
+        // accepted, and never shown on the screen — see Push.
     }
 }

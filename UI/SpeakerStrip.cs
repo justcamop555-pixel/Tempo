@@ -331,16 +331,16 @@ namespace AutoClicker.UI
             Rectangle r = _chipBounds[index];
             try
             {
-                _preview.Hide(this);
-                // Any non-empty text; the tooltip is owner-drawn (OnPreviewDraw) and sized in OnPreviewPopup.
-                _preview.Show(NameFor(c), this, new Point(r.X, Height + 4));
+                // Any non-empty text; the tooltip is owner-drawn (OnPreviewDraw) and sized in OnPreviewPopup. Through
+                // TipStyle.ShowAt: ToolTip.Show for this control showed nothing unless the window was the active one (round 54).
+                TipStyle.ShowAt(_preview, NameFor(c), this, PointToScreen(new Point(r.X, Height + 4)));
             }
             catch { }
         }
 
         private void HidePreview()
         {
-            try { _preview.Hide(this); } catch { }
+            try { TipStyle.HideFrom(_preview); } catch { }
             _previewChip = null;
             DisposePreviewFace();
         }

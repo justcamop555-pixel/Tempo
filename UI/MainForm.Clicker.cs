@@ -953,8 +953,8 @@ namespace AutoClicker.UI
                 long pause = _burstPauseNum != null ? (long)_burstPauseNum.Value : 0;
                 double cycleMs = burst * ms + pause;
                 double avgCps = cycleMs > 0 ? burst * styleFactor * 1000.0 / cycleMs : 0;
-                lead = Localization.F("≈ {0} CPS avg", avgCps.ToString("0.0"));
-                detail = Sep + Localization.F("burst {0} / {1} ms", burst.ToString("N0"), pause.ToString("N0"));
+                lead = Localization.F("≈ {0} CPS avg", avgCps.ToString("0.0", Localization.NumberCulture));
+                detail = Sep + Localization.F("burst {0} / {1} ms", burst.ToString("N0", Localization.NumberCulture), pause.ToString("N0", Localization.NumberCulture));
                 // Inside a burst the clicks come at the interval, and that is what the
                 // cap acts on — not the average across the pause.
                 claimedCps = 1000.0 / ms * styleFactor;
@@ -980,8 +980,8 @@ namespace AutoClicker.UI
                     double cpsHi = 1000.0 / lo * styleFactor;   // shortest delay = fastest
                     double cpsLo = 1000.0 / hi * styleFactor;   // longest delay = slowest
                     // Numbers and units only — nothing here to translate.
-                    lead = "≈ " + cpsLo.ToString("0.0") + "–" + cpsHi.ToString("0.0") + " CPS";
-                    detail = Sep + ms.ToString("N0") + " ± " + eff.ToString("#,0.#") + " ms";
+                    lead = "≈ " + cpsLo.ToString("0.0", Localization.NumberCulture) + "–" + cpsHi.ToString("0.0", Localization.NumberCulture) + " CPS";
+                    detail = Sep + ms.ToString("N0", Localization.NumberCulture) + " ± " + eff.ToString("#,0.#", Localization.NumberCulture) + " ms";
                     claimedCps = cpsHi;                          // the cap bites at the top
                 }
                 else if (cps >= 1)
@@ -992,19 +992,19 @@ namespace AutoClicker.UI
                     if (styleFactor > 1)
                     {
                         lead = Localization.F("≈ {0}/s × {1} = {2} clicks/s",
-                            (1000.0 / ms).ToString("0.0"), styleFactor, cps.ToString("0.0"));
-                        shortLead = "≈ " + cps.ToString("0.0") + " CPS";
+                            (1000.0 / ms).ToString("0.0", Localization.NumberCulture), styleFactor, cps.ToString("0.0", Localization.NumberCulture));
+                        shortLead = "≈ " + cps.ToString("0.0", Localization.NumberCulture) + " CPS";
                     }
                     else
                     {
-                        lead = "≈ " + cps.ToString("0.0") + " CPS";
+                        lead = "≈ " + cps.ToString("0.0", Localization.NumberCulture) + " CPS";
                     }
-                    detail = Sep + Localization.F("{0} ms between clicks", ms.ToString("N0"));
+                    detail = Sep + Localization.F("{0} ms between clicks", ms.ToString("N0", Localization.NumberCulture));
                 }
                 else
                 {
-                    lead = Localization.F("1 click every {0} s", (ms / 1000.0).ToString("0.0"));
-                    detail = Sep + ms.ToString("N0") + " ms";
+                    lead = Localization.F("1 click every {0} s", (ms / 1000.0).ToString("0.0", Localization.NumberCulture));
+                    detail = Sep + ms.ToString("N0", Localization.NumberCulture) + " ms";
                 }
             }
 
@@ -1030,7 +1030,7 @@ namespace AutoClicker.UI
             long hold = _holdMsNum != null ? (long)_holdMsNum.Value : 0;
             if (hold > 0)
             {
-                tail += Sep + Localization.F("hold {0} ms", hold.ToString("N0"));
+                tail += Sep + Localization.F("hold {0} ms", hold.ToString("N0", Localization.NumberCulture));
                 if (mode != ClickMode.Burst && hold * styleFactor >= ms)
                 {
                     tail += " " + Localization.T("(caps rate)");
@@ -1109,16 +1109,16 @@ namespace AutoClicker.UI
 
         private static string FormatShortDuration(double seconds)
         {
-            if (seconds >= 3600) return $"{seconds / 3600.0:0.0} h";
-            if (seconds >= 60) return $"{seconds / 60.0:0.0} min";
-            return $"{seconds:0.0} s";
+            if (seconds >= 3600) return string.Create(Localization.NumberCulture, $"{seconds / 3600.0:0.0} h");
+            if (seconds >= 60) return string.Create(Localization.NumberCulture, $"{seconds / 60.0:0.0} min");
+            return string.Create(Localization.NumberCulture, $"{seconds:0.0} s");
         }
 
         private static string FormatShortCount(double n)
         {
-            if (n >= 1_000_000) return $"{n / 1_000_000.0:0.0}M";
-            if (n >= 1_000) return $"{n / 1_000.0:0.0}k";
-            return ((long)Math.Round(n)).ToString("N0");
+            if (n >= 1_000_000) return string.Create(Localization.NumberCulture, $"{n / 1_000_000.0:0.0}M");
+            if (n >= 1_000) return string.Create(Localization.NumberCulture, $"{n / 1_000.0:0.0}k");
+            return ((long)Math.Round(n)).ToString("N0", Localization.NumberCulture);
         }
 
         // Highest CPS the slider exposes once "Unlock max" is on. Above 1000 CPS the
@@ -1304,7 +1304,7 @@ namespace AutoClicker.UI
                 // (the interval is in the boxes above), and together they were 365 px in this 336 px
                 // label — "×2 = 180 clicks/s" was the part cut off, in every language.
                 string times = Localization.F("×{0} = {1} clicks/s",
-                    perPress, (_speedPressCps * perPress).ToString("N0"));
+                    perPress, (_speedPressCps * perPress).ToString("N0", Localization.NumberCulture));
                 detail = _speedLabel.Fits(prefix, _speedValueText, detail + "  ·  " + times)
                     ? detail + "  ·  " + times
                     : "  (" + times + ")";
@@ -1359,9 +1359,9 @@ namespace AutoClicker.UI
                 _suppressSpeedSync = false;
             }
 
-            string perMin = (cps * 60).ToString("N0");
+            string perMin = (cps * 60).ToString("N0", Localization.NumberCulture);
             string detail = precise > 0
-                ? $"  (~{precise:0.00} ms \u00b7 {perMin}/min)"
+                ? string.Create(Localization.NumberCulture, $"  (~{precise:0.00} ms \u00b7 {perMin}/min)")
                 : $"  ({ms} ms \u00b7 {perMin}/min)";
 
             // The click-type multiplier and the Anti-Freeze cap are added by RepaintSpeedLabel,
@@ -1550,16 +1550,16 @@ namespace AutoClicker.UI
             try { _speedTrack.Value = v; }
             finally { _suppressSpeedSync = false; }
 
-            string perMin = (cps * 60).ToString("N0");
+            string perMin = (cps * 60).ToString("N0", Localization.NumberCulture);
             string valueText, detailText;
             if (_lastLoadedPreciseMs > 0.0)
             {
                 valueText = $"{cps:0} CPS";
-                detailText = $"  (~{_lastLoadedPreciseMs:0.00} ms \u00b7 {perMin}/min)";
+                detailText = string.Create(Localization.NumberCulture, $"  (~{_lastLoadedPreciseMs:0.00} ms \u00b7 {perMin}/min)");
             }
             else if (cps > _speedTrack.Maximum)
             {
-                valueText = $"{cps:0.0} CPS";
+                valueText = string.Create(Localization.NumberCulture, $"{cps:0.0} CPS");
                 detailText = $"  ({ms} ms \u00b7 {perMin}/min)";
             }
             else
@@ -2127,6 +2127,9 @@ namespace AutoClicker.UI
         {
             if (_statusProfile != null)
             {
+                // The name is the user's own word: the layout pass's language check must not call a profile named
+                // "New Profile" untranslated English (it did, in all five other languages — round 65's scan).
+                if (_statusStrip != null) { LayoutFitter.DeclareUserText(_statusStrip, MenuText(name ?? ""), name ?? ""); }
                 // Without its "Profile:" word when the bar needs the room (round 41, SetProfileStatusText).
                 SetProfileStatusText(Localization.T("Profile: ") + MenuText(name ?? ""));
             }
@@ -2765,12 +2768,31 @@ namespace AutoClicker.UI
         /// on. It is mostly toggled from a hotkey or the second mouse's middle button with a
         /// game in front, where nothing else says whether the toggle took.
         /// </summary>
+        /// <summary>When the second cursor's spam started (Environment.TickCount64); 0 while it isn't spamming.</summary>
+        private long _spamStartedTick;
+
+        /// <summary>The key bound to a second-cursor action, as its menu row shows it ("F10"); null when none is bound.</summary>
+        private string SecondCursorKeyText(HotkeyAction action)
+        {
+            try
+            {
+                HotkeyDefinition key = _settings?.HotkeyFor(action);
+                return key != null && key.IsValid ? MenuText(key.ToDisplayString()) : null;
+            }
+            catch { return null; }
+        }
+
         private void OnSecondCursorSpamChanged()
         {
             if (_secondCursor == null) { return; }
             bool on = _secondCursor.Spamming;
+            // When it started, for Live debug's measured pace (round 65).
+            _spamStartedTick = on ? Environment.TickCount64 : 0;
             if (on && _soundOnStartCheck != null && _soundOnStartCheck.Checked) { PlayRunTone(true); }
             if (!on && _soundOnStopCheck != null && _soundOnStopCheck.Checked) { PlayRunTone(false); }
+            // The status bar's state: "● 2nd cursor clicking" while it spams (round 65), and the tray's tip with it.
+            RefreshStatusState();
+            try { UpdateTrayTooltip(); } catch (Exception ex) { Utils.Logger.Swallow("OnSecondCursorSpamChanged/tray", ex); }
         }
 
         /// <summary>A mouse just got bound — persist which one so it re-binds next time.</summary>
@@ -2853,8 +2875,11 @@ namespace AutoClicker.UI
             // with a stray double space. Doubling it escapes the mnemonic.
             // Through the translator, like every sibling below: these few were bare English
             // literals, so the menu came up half translated in every other language.
-            menu.Items.Add(Localization.T(_secondCursor.Placing ? "Placing… (click to drop)" : "Grab && place"), null,
+            ToolStripItem grab = menu.Items.Add(Localization.T(_secondCursor.Placing ? "Placing… (click to drop)" : "Grab && place"), null,
                 (s, ev) => _secondCursor.StartPlacement());
+            // Each row with its hotkey beside it (round 65) — the keys are what is used with a game in front, and this
+            // menu was the one place that never named them.
+            if (grab is ToolStripMenuItem grabItem) { grabItem.ShortcutKeyDisplayString = SecondCursorKeyText(HotkeyAction.GrabSecondCursor); }
 
             // Spam clicks are posted, so they are invisible: a spam that has paused itself
             // because the window it was aimed at went away looks exactly like one that is
@@ -2868,7 +2893,7 @@ namespace AutoClicker.UI
                     : Localization.T("Stop spam-click");
             }
             var spam = new ToolStripMenuItem(spamText)
-            { Checked = _secondCursor.Spamming, CheckOnClick = false };
+            { Checked = _secondCursor.Spamming, CheckOnClick = false, ShortcutKeyDisplayString = SecondCursorKeyText(HotkeyAction.ToggleSecondCursorSpam) };
             spam.Click += (s, ev) => _secondCursor.ToggleSpam();
             menu.Items.Add(spam);
             // What it is aimed at and how many clicks have gone out: spam aimed at the wrong
@@ -2878,7 +2903,7 @@ namespace AutoClicker.UI
             {
                 string aimedAt = _secondCursor.SpamTargetName;
                 menu.Items.Add(new ToolStripMenuItem(MenuText(Localization.F("Aimed at: {0}  ·  clicks: {1}",
-                    aimedAt.Length > 0 ? aimedAt : "…", _secondCursor.SpamClickCount.ToString("N0"))))
+                    aimedAt.Length > 0 ? aimedAt : "…", _secondCursor.SpamClickCount.ToString("N0", Localization.NumberCulture))))
                 { Enabled = false });
             }
 
@@ -3424,7 +3449,8 @@ namespace AutoClicker.UI
                     (int)_millisNum.Value);
             }
 
-            _statusState.Text = Localization.F("Interval: {0} ms", GetUiIntervalMs());
+            // A note in the middle of the bar, not over the state (a running clicker lost its "● Running" to it — round 62).
+            ShowStatusNote(Localization.F("Interval: {0} ms", GetUiIntervalMs()));
             SyncSpeedSliderFromInterval();
         }
 

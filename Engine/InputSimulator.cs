@@ -76,6 +76,38 @@ namespace AutoClicker.Engine
 
         private static IntPtr CurrentExtraInfo => _relayDepth > 0 ? UserRelayExtraInfo : ExtraInfo;
 
+        // ── Round 64: input Windows refused ──────────────────────────────────────────────────────────
+        //
+        // SendInput returns 0 when Windows will not take the input: an app in front running as administrator (Windows lets no app
+        // below its level send it input), or the secure desktop (a UAC prompt, the lock screen, Ctrl+Alt+Del). The fallbacks below
+        // are refused there too, so a macro played into such an app did nothing at all, and said nothing either — one log line
+        // per session, for the keyboard only. Every refusal is counted now, so a macro can say so while it plays (MacroPlayer),
+        // and Live debug can show it.
+        private static long _refused;
+        private static long _refusedAtTick;
+
+        /// <summary>SendInput calls Windows refused this session (returned 0).</summary>
+        public static long RefusedCount => System.Threading.Interlocked.Read(ref _refused);
+
+        /// <summary>When the last one was refused (Environment.TickCount64; 0: never).</summary>
+        public static long LastRefusedTick => System.Threading.Interlocked.Read(ref _refusedAtTick);
+
+        /// <summary>Test seam (round 64): stands in for SendInput inside <see cref="SendCounted"/> only. Tempo never sets it.</summary>
+        internal static Func<uint, NativeMethods.INPUT[], int, uint> SendInputForTest;
+
+        /// <summary>SendInput, with a refusal counted (see above).</summary>
+        private static uint SendCounted(uint count, NativeMethods.INPUT[] inputs, int size)
+        {
+            Func<uint, NativeMethods.INPUT[], int, uint> seam = SendInputForTest;
+            uint sent = seam != null ? seam(count, inputs, size) : NativeMethods.SendInput(count, inputs, size);
+            if (sent == 0 && count > 0)
+            {
+                System.Threading.Interlocked.Increment(ref _refused);
+                System.Threading.Interlocked.Exchange(ref _refusedAtTick, Environment.TickCount64);
+            }
+            return sent;
+        }
+
         /// <summary>
         /// Marks everything injected inside the scope as a relayed physical action rather
         /// than automation. Use with <c>using</c>.
@@ -150,7 +182,7 @@ namespace AutoClicker.Engine
                 dwExtraInfo = CurrentExtraInfo
             };
 
-            if (NativeMethods.SendInput(1, inputs, InputStructSize) == 0)
+            if (SendCounted(1, inputs, InputStructSize) == 0)
             {
                 NativeMethods.mouse_event(NativeMethods.MOUSEEVENTF_MOVE, unchecked((uint)dx), unchecked((uint)dy), 0, CurrentExtraInfo);
             }
@@ -194,7 +226,7 @@ namespace AutoClicker.Engine
                 inputs[idx++] = MakeButton(upFlag);
             }
 
-            uint sent = NativeMethods.SendInput((uint)inputs.Length, inputs, InputStructSize);
+            uint sent = SendCounted((uint)inputs.Length, inputs, InputStructSize);
             if (sent == 0)
             {
                 // Legacy fallback: emit one (down, up) pair per click in the style.
@@ -244,7 +276,7 @@ namespace AutoClicker.Engine
                     dwExtraInfo = CurrentExtraInfo
                 };
                 inputs[2] = back;
-                if (NativeMethods.SendInput(3, inputs, InputStructSize) != 0)
+                if (SendCounted(3, inputs, InputStructSize) != 0)
                 {
                     return;
                 }
@@ -274,7 +306,7 @@ namespace AutoClicker.Engine
             inputs[0] = MakeButton(downFlag);
             inputs[1] = MakeButton(upFlag);
 
-            uint sent = NativeMethods.SendInput(2, inputs, InputStructSize);
+            uint sent = SendCounted(2, inputs, InputStructSize);
             if (sent == 0)
             {
                 NativeMethods.mouse_event(downFlag, 0, 0, 0, CurrentExtraInfo);
@@ -343,7 +375,7 @@ namespace AutoClicker.Engine
             if (TryBuildAbsoluteMove(x, y, out NativeMethods.INPUT move))
             {
                 var inputs = new[] { move, MakeButton(flag) };
-                if (NativeMethods.SendInput(2, inputs, InputStructSize) == 2)
+                if (SendCounted(2, inputs, InputStructSize) == 2)
                 {
                     return;
                 }
@@ -397,7 +429,7 @@ namespace AutoClicker.Engine
                 dwExtraInfo = CurrentExtraInfo
             };
 
-            uint sent = NativeMethods.SendInput(1, inputs, InputStructSize);
+            uint sent = SendCounted(1, inputs, InputStructSize);
             if (sent == 0)
             {
                 NativeMethods.mouse_event(flag, 0, 0, data, CurrentExtraInfo);
@@ -421,7 +453,7 @@ namespace AutoClicker.Engine
                 inputs[i * 2 + 1] = MakeButton(upFlag);
             }
 
-            uint sent = NativeMethods.SendInput((uint)inputs.Length, inputs, InputStructSize);
+            uint sent = SendCounted((uint)inputs.Length, inputs, InputStructSize);
             if (sent == 0)
             {
                 // Legacy fallback: walk the events manually.
@@ -813,7 +845,7 @@ namespace AutoClicker.Engine
                 dwExtraInfo = CurrentExtraInfo
             };
 
-            uint sent = NativeMethods.SendInput(1, inputs, InputStructSize);
+            uint sent = SendCounted(1, inputs, InputStructSize);
             if (sent == 0)
             {
                 NativeMethods.mouse_event(flag, 0, 0, unchecked((uint)delta), CurrentExtraInfo);
@@ -857,7 +889,7 @@ namespace AutoClicker.Engine
                 time = 0,
                 dwExtraInfo = CurrentExtraInfo
             };
-            if (NativeMethods.SendInput(1, inputs, InputStructSize) == 0)
+            if (SendCounted(1, inputs, InputStructSize) == 0)
             {
                 WarnKeyboardBlocked();
             }
@@ -879,7 +911,7 @@ namespace AutoClicker.Engine
 
             // Checked like every other keyboard send: a rejected press was the one case the
             // "keyboard input is being blocked" warning could never explain.
-            if (NativeMethods.SendInput(2, inputs, InputStructSize) == 0)
+            if (SendCounted(2, inputs, InputStructSize) == 0)
             {
                 WarnKeyboardBlocked();
             }
@@ -912,7 +944,7 @@ namespace AutoClicker.Engine
             }
 
             var inputs = new NativeMethods.INPUT[] { input };
-            uint sent = NativeMethods.SendInput(1, inputs, InputStructSize);
+            uint sent = SendCounted(1, inputs, InputStructSize);
             return sent != 0;
         }
 
@@ -988,7 +1020,7 @@ namespace AutoClicker.Engine
             uint flag = ButtonFlag(button, down);
 
             var inputs = new NativeMethods.INPUT[] { MakeButton(flag) };
-            uint sent = NativeMethods.SendInput(1, inputs, InputStructSize);
+            uint sent = SendCounted(1, inputs, InputStructSize);
             if (sent == 0)
             {
                 NativeMethods.mouse_event(flag, 0, 0, 0, CurrentExtraInfo);
@@ -1001,7 +1033,7 @@ namespace AutoClicker.Engine
             inputs[0].type = NativeMethods.INPUT_KEYBOARD;
             inputs[0].U.ki = BuildKeyInput(virtualKey, keyUp);
 
-            uint sent = NativeMethods.SendInput(1, inputs, InputStructSize);
+            uint sent = SendCounted(1, inputs, InputStructSize);
             if (sent == 0)
             {
                 WarnKeyboardBlocked();

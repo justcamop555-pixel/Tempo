@@ -2,6 +2,83 @@
 
 All notable changes to Tempo. Newest first. Per-release notes are also in the `release-notes/` folder and on the [Releases page](https://github.com/justcamop555-pixel/Tempo/releases).
 
+### 1.0.330
+
+#### Roblox and accounts
+- **A Roblox that ends in the middle of a game is never silent now.** Tempo tells you whether the client crashed, closed by itself (exit code 0, which used to leave only a line in the log), froze and was closed, or was closed by Roblox's own update. When it can tell, it also says why: the module named in Roblox's crash report (a graphics driver, an overlay, Roblox's own code), Windows' crash record, a graphics driver reset, or memory running short. Saved accounts are brought back, also after "closed by itself" (counted with the crashes). For an account that isn't saved, the notice has a "Click here to join it again" link to the place the game was entered by. Crash exit codes Windows writes as HRESULTs or aborts now count as crashes. Live debug shows the last unexpected end.
+- **Stuck between games.** A client left on a black or white screen after a teleport, or a join that never reaches a server within 2 minutes, counts as stuck: the status row says "Stuck loading …", and the crash & freeze guard restarts it into the game it was in. At most once every 10 minutes per account, and never while the client is in front and you've used it in the last 2 minutes.
+- **The version picker no longer gets your clients closed.** When Roblox's client starts, it compares itself with the version Roblox hands out on its channel. An older copy calls Roblox's installer, which closes every client that is running and installs the new version. Launches now start the version Roblox plays: the version you picked when Roblox still plays it, otherwise the matching copy on this PC, otherwise Roblox's own update. Tempo tells you when the version you picked can't be kept (an older version can't be kept without changing Roblox's files, which Tempo never does). Launches wait while Roblox's installer runs (up to 3 minutes), and the clients it closes are put back once it's done. Live debug shows which version Roblox plays.
+- **No double launches.** With several accounts at once on, an account whose client is in a game or still starting isn't launched a second time; Roblox would close one of them with error 276 ("Same account launched experience from different device"). One batch of launches runs at a time, and the local API waits for a batch that is running.
+- **The crash & freeze guard:**
+  - works while the vault is locked, without waiting for you to unlock it: what it needs to bring a client back is sealed for this Windows user when the vault locks, and a client held back meanwhile is kept for up to 6 hours;
+  - brings a client back into the game it was last in (not the one it started in) and with the right account, checked against Roblox's own log, also for a crash right after a join;
+  - never brings back a kick, a ban or "playing on another device", and doesn't restart a frozen or stuck client that sits on Roblox's Disconnected screen (that's the rejoin's);
+  - watches every client in the background, also with Roblox notices off, and tells you about a crash when only "Rejoin" is on;
+  - launches its bring-backs 6 seconds apart, after your own launches, and says "Back in …" after each one;
+  - stays quiet when "Tell me when a Roblox client joins a game, is disconnected or crashes" is off (the log still says what it did).
+- Anti-AFK's presses no longer keep a stuck client from being restarted, and smoother play leaves a client that is "Not Responding" alone.
+
+#### Anti-AFK
+- **Your PC stays awake** while anti-AFK is on and a client is in a game, and for 3 minutes after the last one leaves, so a teleport, a join or a rejoin doesn't let it sleep. Clicker and macro runs keep the PC awake too.
+- **With the clicker or a macro running,** anti-AFK waited up to 18 minutes for its press whatever its interval. Now a press waits at most a minute past the interval: a playing macro stands still at a safe point for about half a second, timing kept, and the clicker pauses quietly (no start sound, no flicker of the clicking indicator). While a macro holds a key down, the press waits, and the status says why.
+- When presses fail (Roblox on another virtual desktop, the focus refused), the status line says so in the warning colour, with the reason, instead of a green "next key press in about 1 min". The warning clears while you play in that client.
+- While a client is joining or teleporting, the status says one is on its way into a game.
+- A disconnect notice adds what anti-AFK knew: how long the client had been idle and why no key could be pressed. Tempo tells you once when anti-AFK is off while you've been away for 15 minutes and a client is in a game. The tooltip says that a locked PC means no presses.
+- A Tempo action bound to F13 no longer fires at every anti-AFK press, and an imported settings file updates anti-AFK's switch and interval.
+
+#### Live Captions
+- **Captions start on PCs without Microsoft's Visual C++ runtime.** Whisper's engine needs it, and fresh Windows installs and virtual machines don't have it, so "installing a model didn't work". Tempo now carries Microsoft's own redistributable files and loads them only when Windows' copies are missing or older.
+- **When captions can't start, Tempo says why:** no sound device, no microphone, no speech model, or the engine's files. Before, it fell back to Windows' captions bar, which Windows 10 doesn't have, and waited for ever. Windows' captions are used only where they exist, and never for a sound problem. After a sound device problem, captions try again by themselves: 1.5 seconds after the change, then waiting 15 seconds, 30 seconds, 1, 2 and 5 minutes. The warning shows once per problem.
+- Plugging in headphones, removing a device or changing the default microphone reconnects captions and the own-voice filter. A reopen whose capture failed to start no longer leaves captions deaf.
+- When Tempo isn't in front, its questions about sound devices come as a notification (click it to switch) instead of a box over your game, and an answer never starts captions that are off.
+- **Model downloads** pick up where they stopped after a stall (up to 4 times), cancel at once, and every Whisper model is checked against its known size and SHA-256. A download whose file was already complete no longer fails for ever. Closing the download window during a download could crash Tempo when the download ended. The face and voice models download the same way.
+- **Speakers:** a new voice gets a name only after a second look agrees, so a reaction video no longer fills up with phantom speakers. A speaker change at a short pause inside a stretch is caught, and a speaker heard but not seen joins the face that plainly talks with that voice. Small faces, such as a streamer's webcam in a corner, are found and looked at up close.
+- The transcript no longer jumps to the top when it's rewritten while you read back, and doesn't flicker.
+- Memory goes back to Windows 8 seconds after captions stop, and Tempo warns when there isn't enough free memory for the model you chose.
+
+#### Notifications
+- **Nothing is missed while you're away.** Notifications that come while Windows is locked or a full-screen app is in front are held in the history instead of popping up unseen. Afterwards one card says how many came and names the first three; click it to open the history.
+- The history marks what's new since you last read it (new rows in bold), and the "N missed" note goes once you've read them. Tempo's notifications shown through Windows are kept in the history too, also when Windows holds them back (full screen, Do not disturb, a locked PC, or Tempo's notifications turned off in Windows).
+- A card no longer stays on top of a full-screen app that started after it, and a repeat during a card's slide-out no longer leaves it faded.
+- Focus assist is respected on Windows 10, a notification with buttons keeps Windows' copy, and a refused button opens Windows' notification centre.
+- Five notifications that were English in every language (the screenshot card, the test pop-up, milestones, session goals and a failed tray action) follow your language now. A failed tray action names what was clicked.
+- **Numbers on screen are written the way your language writes them** (1.500 in German, 1 500 in French). Number boxes, the log and files are unchanged.
+- Windows notifications work on Windows 10 1809. They fell back to balloons there.
+
+#### Tooltips
+- **Tooltips show when you hover,** in every Tempo window, not only after a click and not only in the window that has the focus: on the Accounts tab (where none reached Windows at all), the status bar, lists, the chart bars, the speaker strip, the title bar's buttons and the tab windows' buttons.
+- **Greyed-out controls show their tooltip,** with what turns them on, also in a tab's own window and while another app is in front.
+- About 70 controls that had no tooltip have one now: the Accounts tab, second mouse, background clicking, sounds, the points and macro lists, Save buttons, About, Check for updates, the screenshot preview, Live debug, the feature covers and seven dialogs.
+- A ticked checkbox lights up under the pointer, and the Accounts tab's checkboxes are Tempo's own.
+
+#### Smoother Tempo
+- **Tab switches start moving at the click** and are drawn on their own thread: about 8 ms from the click to the first movement, down from 50 to 130 ms, while the window is busy for a fraction of the time. The tab area is painted once per switch instead of twice. Tempo now follows Windows' "Animation effects" switch.
+- **Every page is made ahead.** After a start in the tray, Tempo makes the page it opens on, then every other page, in pauses of your input, so the first visit to a tab doesn't hold the window (it could, for up to half a second). A slow page is put aside while you're at the window, the page under the pointer goes first, and a page that is still late keeps the switch moving and shows a ring after about 0.4 seconds.
+- **Slower PCs:** Tempo measures how fast the PC makes windows and paces itself to it, holds back while a full-screen game runs, and Live debug and the log name anything that holds the window for 100 ms or more.
+- **The status bar** always shows the right state (nine places could leave it wrong), shows a macro's progress and short notes in the middle for a few seconds, shows the second cursor's spam-clicking, and refreshes less often when nobody is at the window.
+
+#### Macros, keybinds and the second cursor
+- A macro run that a failing Script step or an error stopped is no longer announced as finished with the chime.
+- **Input Windows refuses,** for example when the app in front runs as administrator, is counted and told once per run in a card that names the app. Live debug shows it in its Health line.
+- The macro is saved to the library after its playback starts, and Live debug has a Macros section: the library, quick play, the playback and the last run, timing, refused input and the recorder.
+- The Edit Delay, Insert Delay and Scale Delays prompts accept numbers the way your language writes them (1.500 in German, 37,5 in Spanish). They closed without a word before.
+- **Keybinds:** keys that a feature turned off in Settings has let go of are dimmed, and their section's heading says why. Right-click a key for "Clear this key" or "Use the default".
+- **Second cursor:** the status bar says "2nd cursor clicking" (or "held back") while it spam-clicks, with where, at what and how many in its tooltip; the tray tooltip says so too; its menu shows the hotkeys; Live debug shows the pace it really keeps. Its mouse hook comes back if Windows removes it after a stall.
+- **Disable features:** the Tab key no longer reaches the controls under a turned-off feature's cover, a Disable during a caption start waits for it to finish, and Live debug has a "Features:" line.
+
+#### Look and feel
+- **The theme picker shows each theme's colours,** its page, accent and second accent, in the list and in the box.
+- **Every scale and language:** three buttons cut at 125 % in French, German and Italian, long choices cut in two drop-downs at 175 and 200 % (the open list now uses the screen's width and stays on the screen), and the Live debug window, which stayed 880 × 640 pixels at any scale, are fixed. A dialog too big for a small screen keeps its layout and scrolls, instead of pushing its buttons onto the controls above them.
+- **A see-through window** (Settings › Window opacity) no longer flashes solid as it opens and closes, and the opacity slider's knob no longer sits in a faint square when you hover it. The tray menu's header row had the same square.
+- **Live debug** keeps your place while new lines arrive (the scroll bar jumped to the bottom and back), colours every warning and every kind of log line, and has new lines: hotkey presses, how the status bar fits, the screen's scale when Windows stretches Tempo, pages made ahead, first visits, responsiveness, scroll bars and tooltips.
+
+#### Fixed
+- Leaving the Accounts tab while the vault was still unlocking left it unlocked, even with auto-lock on.
+- Ctrl+PageUp/PageDown could land on a tab kept in its own window.
+- Game mode no longer takes a maximised borderless window for a game unless it's a known game.
+- The Microsoft Store's Roblox was read as "Unsigned".
+- The log notes when the PC goes to sleep and wakes, and when Windows is locked and unlocked.
+
 ### 1.0.329
 
 #### Opening Tempo

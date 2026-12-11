@@ -198,7 +198,7 @@ namespace AutoClicker.UI
         private string CurrentText()
         {
             return Utils.Localization.F("Current setting: {0} °/count ({1:N0} counts for a full turn).",
-                _degPerCount.ToString("0.####"), CountsForFullTurn(_degPerCount));
+                _degPerCount.ToString("0.####", Utils.Localization.NumberCulture), CountsForFullTurn(_degPerCount));
         }
 
         private static long CountsForFullTurn(double degPerCount) => degPerCount > 0 ? (long)Math.Round(360.0 / degPerCount) : 0;
@@ -317,7 +317,8 @@ namespace AutoClicker.UI
                 _liveCount.ForeColor = _theme.SuccessText;
                 _result.Text = Utils.Localization.F(
                     "Corrected: {0} °/count. Tempo turned {1:N0} counts and you added {2}. Press {3} to check it again.",
-                    _degPerCount.ToString("0.#####"), check, (net > 0 ? "+" : "−") + Math.Abs(net).ToString("N0"), CheckKeyName);
+                    _degPerCount.ToString("0.#####", Utils.Localization.NumberCulture), check,
+                    (net > 0 ? "+" : "−") + Math.Abs(net).ToString("N0", Utils.Localization.NumberCulture), CheckKeyName);
                 _acceptBtn.Enabled = true;
                 return;
             }
@@ -337,7 +338,7 @@ namespace AutoClicker.UI
             _liveCount.ForeColor = _theme.SuccessText;
             _result.Text = Utils.Localization.F(
                 "Measured: {0} °/count. Press {1} in the game to check it: Tempo turns one full circle with this value.",
-                _degPerCount.ToString("0.#####"), CheckKeyName);
+                _degPerCount.ToString("0.#####", Utils.Localization.NumberCulture), CheckKeyName);
             _acceptBtn.Enabled = true;
         }
 

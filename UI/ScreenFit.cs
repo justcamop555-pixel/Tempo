@@ -151,6 +151,11 @@ namespace AutoClicker.UI
                 {
                     int w = Math.Min(was.Width, wa.Width);
                     int h = Math.Min(was.Height, wa.Height);
+                    // Only one way cut: the scroll bar that brings takes its width (or height) from the content, and
+                    // the content scrolled the other way too — 9 px sideways in the bug-report chooser at 175% (round 65).
+                    // The window grows by the bar where the screen has room.
+                    if (was.Height > wa.Height && was.Width <= wa.Width) { w = Math.Min(wa.Width, was.Width + SystemInformation.VerticalScrollBarWidth); }
+                    if (was.Width > wa.Width && was.Height <= wa.Height) { h = Math.Min(wa.Height, was.Height + SystemInformation.HorizontalScrollBarHeight); }
                     // A minimum bigger than the screen would hold it there: let it go as small as the screen.
                     Size min = f.MinimumSize;
                     if (min.Width > w || min.Height > h)
@@ -159,6 +164,23 @@ namespace AutoClicker.UI
                     }
                     // Whatever no longer fits scrolls, so the buttons at the bottom can still be reached.
                     f.AutoScroll = true;
+                    // …in the layout it was made for: the client size it had becomes the scrolled area, set BEFORE the
+                    // window shrinks. Without it every control anchored to the bottom (OK / Cancel, a status line) rose
+                    // with the shrinking window onto the controls above it — the macro editor's Save over its summary at
+                    // 175% (the round-65 dialog scan). Not for a window laid out by docking (Live debug's panes): those
+                    // are meant to give way to a smaller window, not to scroll.
+                    bool keepLayout = !HasDockedChild(f);
+                    if (keepLayout)
+                    {
+                        // Each control pinned where it was laid out first: anchored to the bottom or the right it would
+                        // follow the shrinking edge — the scrolled area did not hold it (measured: the macro editor's
+                        // Save still rose 155 px at 200% with only AutoScrollMinSize set).
+                        foreach (Control c in f.Controls)
+                        {
+                            if ((c.Anchor & (AnchorStyles.Bottom | AnchorStyles.Right)) != 0) { c.Anchor = AnchorStyles.Top | AnchorStyles.Left; }
+                        }
+                        f.AutoScrollMinSize = f.ClientSize;
+                    }
                     f.Size = new Size(w, h);
                     shrunk = true;
                     Logger.Info("[ui] \"" + f.Text + "\" was " + was.Width + "x" + was.Height + " on a " + wa.Width + "x"
@@ -180,6 +202,16 @@ namespace AutoClicker.UI
                 Logger.Swallow("ScreenFit", ex);
                 return false;
             }
+        }
+
+        /// <summary>A window with a docked child lays itself out to its size (it gives way rather than scrolls).</summary>
+        private static bool HasDockedChild(Form f)
+        {
+            foreach (Control c in f.Controls)
+            {
+                if (c.Dock != DockStyle.None) { return true; }
+            }
+            return false;
         }
 
         /// <summary>

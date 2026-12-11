@@ -971,31 +971,37 @@ namespace AutoClicker.Utils
         /// background when it is missing), and when a pass is due finds every face's landmarks and prints the faces that
         /// need it — new faces first, then prints older than PrintRefreshMs, at most MaxPrintsPerPass a pass.
         /// </summary>
+        /// <summary>The face AI, loaded the first time it is wanted (the fingerprint model fetched in the background when it is
+        /// missing); null when it can't run here. Analyzer thread only (RunFaceAi, MaybeLookCloser).</summary>
+        private FaceAi EnsureFaceAi()
+        {
+            if (_aiTried) { return _ai; }
+            _aiTried = true;
+            _ai = FaceAi.TryCreate(out string why);
+            if (_ai == null)
+            {
+                _aiState = "off — " + why;
+                Logger.Info("[Face] face AI off: " + why + " — faces are told apart by their colours, as before.");
+                return null;
+            }
+            _aiState = _ai.CanRecognize ? "landmarks + fingerprints" : "landmarks (fingerprints once their model is fetched)";
+            Logger.Info("[Face] face AI on: YuNet landmarks" + (_ai.CanRecognize ? " + SFace fingerprints." : "; SFace not downloaded yet — fetching it."));
+            if (!_ai.CanRecognize)
+            {
+                FaceAi.EnsureRecognizerDownloaded((ok, msg) =>
+                {
+                    Logger.Info("[Face] fingerprint model (SFace, 37 MB, huggingface.co/opencv): " + msg + ".");
+                    if (ok) { _recognizerArrived = true; }
+                });
+            }
+            return _ai;
+        }
+
         private void RunFaceAi(DateTime now, int w, int hgt, out List<FaceAi.Face> aiFaces, out List<float[]> aiPrints)
         {
             aiFaces = null;
             aiPrints = null;
-            if (!_aiTried)
-            {
-                _aiTried = true;
-                _ai = FaceAi.TryCreate(out string why);
-                if (_ai == null)
-                {
-                    _aiState = "off — " + why;
-                    Logger.Info("[Face] face AI off: " + why + " — faces are told apart by their colours, as before.");
-                    return;
-                }
-                _aiState = _ai.CanRecognize ? "landmarks + fingerprints" : "landmarks (fingerprints once their model is fetched)";
-                Logger.Info("[Face] face AI on: YuNet landmarks" + (_ai.CanRecognize ? " + SFace fingerprints." : "; SFace not downloaded yet — fetching it."));
-                if (!_ai.CanRecognize)
-                {
-                    FaceAi.EnsureRecognizerDownloaded((ok, msg) =>
-                    {
-                        Logger.Info("[Face] fingerprint model (SFace, 37 MB, huggingface.co/opencv): " + msg + ".");
-                        if (ok) { _recognizerArrived = true; }
-                    });
-                }
-            }
+            if (!_aiTried && EnsureFaceAi() == null) { return; }
             // One reference for the whole pass: Stop() (captions off) may drop _ai from the UI thread meanwhile.
             FaceAi ai = _ai;
             if (ai == null) { return; }
@@ -1404,6 +1410,7 @@ namespace AutoClicker.Utils
             {
                 try { _fullBmp?.Dispose(); } catch { }
                 try { _frameBmp?.Dispose(); } catch { }
+                try { _winBmp?.Dispose(); } catch { }
                 try { ai?.Dispose(); } catch { }
             }
             else
@@ -1413,8 +1420,14 @@ namespace AutoClicker.Utils
                 // cheaper than tearing one out from under a thread mid-draw.
                 Logger.Info("[Face] stop: a frame was still in flight — bitmaps released to the GC.");
             }
-            _fullBmp = null; _frameBmp = null;
+            _fullBmp = null; _frameBmp = null; _winBmp = null;
             _fullW = _fullH = _frameW = _frameH = 0;
+            // The closer look (round 47) starts over with the next session.
+            _zoom = Rectangle.Empty;
+            _noFaceSinceUtc = DateTime.MinValue;
+            _zoomNoFaceSinceUtc = DateTime.MinValue;
+            _lastCloserLookUtc = DateTime.MinValue;
+            _tileBuf = null;
             _reidentified = 0;
             _changedAtCut = 0;
             lock (_slotLock)
@@ -1555,6 +1568,148 @@ namespace AutoClicker.Utils
             }
         }
 
+        // ── A face cam too small to read (round 47) ──────────────────────────────────────────────────────────────────
+        //
+        // The user, watching a gamer's video on YouTube: "dont see detect face that speaker is talking". The whole browser
+        // window is shrunk to FrameWidth (640) for analysis, and faces under MinFaceWidth (30) analysis px are skipped as too
+        // small to lip-read — a streamer's face cam in a corner of a 1,920-px window is ~45 px there, ~15 after the shrink;
+        // Windows' face detector doesn't find it, so the face AI (which runs only once a face is found) never even starts.
+        // Now, after CloserLookAfterMs with no face, every CloserLookEveryMs: YuNet on the full-resolution capture in
+        // 640-px tiles (a face keeps its own pixels), and a face found there that is too small at full view makes the
+        // analyzer read only that part of the window (_zoom) — the face cam fills the 640-px frame, so every rule tuned for
+        // it (MinFaceWidth, BigFace, PrintBigFace, the mouth window) applies as it does to any close-up. No face in the
+        // close-up for ZoomGiveUpMs, the window resized or another window read: back to the whole window.
+
+        private Rectangle _zoom = Rectangle.Empty;    // the part of the window analysed instead of all of it (window px)
+        private int _zoomWinW, _zoomWinH;             // the window's size when it was chosen
+        private IntPtr _zoomHwnd;
+        private DateTime _zoomNoFaceSinceUtc = DateTime.MinValue;
+        private DateTime _noFaceSinceUtc = DateTime.MinValue;
+        private DateTime _lastCloserLookUtc = DateTime.MinValue;
+        private Bitmap _winBmp;                       // the whole window, while only a part of it is analysed
+        private byte[] _tileBuf;
+        private int _closerLooks, _zoomsTaken;
+        private const int CloserLookAfterMs = 4000;
+        private const int CloserLookEveryMs = 3000;
+        private const int ZoomGiveUpMs = 8000;
+        private const int SmallFaceMinPx = 14;        // window px: smaller is no face to read at all
+
+        /// <summary>True while only a small face's part of the window is analysed (a face cam).</summary>
+        public bool LookingCloser => !_zoom.IsEmpty;
+
+        /// <summary>The part of the window analysed, in window pixels; empty when the whole window is.</summary>
+        public Rectangle CloserLookArea => _zoom;
+
+        /// <summary>Test seam (and a switch): the closer look can be turned off to compare.</summary>
+        internal bool CloserLookEnabled = true;
+
+        /// <summary>
+        /// After the frame (analyzer thread, outside the slot lock): no face at full view for a while → YuNet on the window's
+        /// full-resolution tiles; a face too small at full view → analyse only its part of the window from the next frame.
+        /// While zoomed, no face for ZoomGiveUpMs → back to the whole window.
+        /// </summary>
+        private void MaybeLookCloser(DateTime now, IntPtr hwnd, int winW, int winH)
+        {
+            if (!_zoom.IsEmpty)
+            {
+                if (_faceCount > 0) { _zoomNoFaceSinceUtc = DateTime.MinValue; return; }
+                if (_zoomNoFaceSinceUtc == DateTime.MinValue) { _zoomNoFaceSinceUtc = now; return; }
+                if ((now - _zoomNoFaceSinceUtc).TotalMilliseconds >= ZoomGiveUpMs)
+                {
+                    DropZoom(now, "no face in it for " + ZoomGiveUpMs / 1000 + " s");
+                }
+                return;
+            }
+            if (_faceCount > 0) { _noFaceSinceUtc = DateTime.MinValue; return; }
+            if (_noFaceSinceUtc == DateTime.MinValue) { _noFaceSinceUtc = now; return; }
+            if ((now - _noFaceSinceUtc).TotalMilliseconds < CloserLookAfterMs) { return; }
+            if (_lastCloserLookUtc != DateTime.MinValue && (now - _lastCloserLookUtc).TotalMilliseconds < CloserLookEveryMs) { return; }
+            if (!CloserLookEnabled || LowImpactMode || winW < 800) { return; }
+            _lastCloserLookUtc = now;
+            FaceAi ai = EnsureFaceAi();
+            if (ai == null || !PrepareFullFrame()) { return; }   // not zoomed: _fullBmp IS the whole window
+            byte[] raw = _fullRaw;
+            int stride = _fullRawStride, fw = _fullW, fh = _fullH;
+            if (raw == null || fw != winW || fh != winH) { return; }
+            _closerLooks++;
+
+            // Tiles of 640 at full resolution (960, shrunk to 640 by the detector, for a window over 1,920 px), a fifth
+            // overlapping, the last ones flush with the right and bottom edges.
+            int tile = fw <= 1920 && fh <= 1920 ? 640 : 960;
+            int step = tile * 4 / 5;
+            if (_tileBuf == null || _tileBuf.Length < tile * tile * 3) { _tileBuf = new byte[tile * tile * 3]; }
+            var found = new List<FaceAi.Face>();
+            for (int ty = 0; ; ty += step)
+            {
+                int y0 = Math.Max(0, Math.Min(ty, fh - tile));
+                int th = Math.Min(tile, fh - y0);
+                for (int tx = 0; ; tx += step)
+                {
+                    int x0 = Math.Max(0, Math.Min(tx, fw - tile));
+                    int tw = Math.Min(tile, fw - x0);
+                    for (int y = 0; y < th; y++)
+                    {
+                        Buffer.BlockCopy(raw, (y0 + y) * stride + x0 * 3, _tileBuf, y * tw * 3, tw * 3);
+                    }
+                    foreach (FaceAi.Face f in ai.Detect(_tileBuf, tw * 3, tw, th, AiMinScore))
+                    {
+                        f.Box = new RectangleF(f.Box.X + x0, f.Box.Y + y0, f.Box.Width, f.Box.Height);
+                        bool dup = false;
+                        foreach (FaceAi.Face k in found) { if (FaceAi.Iou(f.Box, k.Box) > 0.3f) { dup = true; if (f.Score > k.Score) { k.Box = f.Box; k.Score = f.Score; } break; } }
+                        if (!dup) { found.Add(f); }
+                    }
+                    if (x0 + tw >= fw) { break; }
+                }
+                if (y0 + th >= fh) { break; }
+            }
+
+            // A face too small to read at full view, and big enough to be a face.
+            double toAnalysis = FrameWidth / (double)fw;
+            var small = new List<FaceAi.Face>();
+            foreach (FaceAi.Face f in found)
+            {
+                if (f.Box.Width >= SmallFaceMinPx && f.Box.Width * toAnalysis < MinFaceWidth) { small.Add(f); }
+            }
+            if (small.Count == 0) { return; }
+            small.Sort((a, b) => b.Score.CompareTo(a.Score));
+            FaceAi.Face best = small[0];
+            float bw = best.Box.Width;
+            RectangleF union = best.Box;
+            foreach (FaceAi.Face f in small)
+            {
+                float dx = (f.Box.X + f.Box.Width / 2) - (best.Box.X + bw / 2), dy = (f.Box.Y + f.Box.Height / 2) - (best.Box.Y + best.Box.Height / 2);
+                if (!ReferenceEquals(f, best) && Math.Sqrt(dx * dx + dy * dy) <= bw * 5) { union = RectangleF.Union(union, f.Box); }
+            }
+            // About four faces wide and in the window's own proportions: mostly the face cam itself — the face fills a
+            // quarter of the 640-px frame. Wider took in the game around the cam, and a fast game moved enough of the frame
+            // to read as a scene cut (CutMotion) — which starts a new face over every time.
+            float zw = Math.Max(union.Width + bw * 3, 200f);
+            float zh = Math.Max(union.Height + bw * 2, zw * fh / (float)fw);
+            zw = Math.Max(zw, zh * fw / (float)fh);
+            zw = Math.Min(zw, fw);
+            zh = Math.Min(zh, fh);
+            float cx = union.X + union.Width / 2, cy = union.Y + union.Height / 2;
+            int zx = (int)Math.Max(0, Math.Min(fw - zw, cx - zw / 2));
+            int zy = (int)Math.Max(0, Math.Min(fh - zh, cy - zh / 2));
+            _zoom = new Rectangle(zx, zy, (int)zw, (int)zh);
+            _zoomWinW = winW;
+            _zoomWinH = winH;
+            _zoomHwnd = hwnd;
+            _zoomNoFaceSinceUtc = DateTime.MinValue;
+            _zoomsTaken++;
+            Logger.Info("[Face] no face readable at full view; a small one (" + (int)bw + " px in a " + fw + "-px window — a face cam?) at ("
+                        + (int)cx + ", " + (int)cy + "): reading that part of the window up close (" + _zoom.Width + "×" + _zoom.Height + ").");
+        }
+
+        private void DropZoom(DateTime now, string why)
+        {
+            if (_zoom.IsEmpty) { return; }
+            _zoom = Rectangle.Empty;
+            _noFaceSinceUtc = DateTime.MinValue;
+            _lastCloserLookUtc = now;
+            Logger.Info("[Face] back to the whole window: " + why + ".");
+        }
+
         // Test seams, set by reflection from scratchpad/facereid and never in the app: a picture to
         // analyse in place of capturing a window (recorded footage, frame by frame), and the clock the
         // tracker reads, so minutes of video replay in seconds on their own timeline.
@@ -1637,6 +1792,17 @@ namespace AutoClicker.Utils
             {
                 return;
             }
+            // Only a small face's part of the window, while one is read up close (round 47, MaybeLookCloser): the whole window
+            // is still captured, then that part cut out into _fullBmp — so the frame, the thumbnails and the prints all come
+            // from it exactly as they would from a window of that size.
+            int winW = srcW, winH = srcH;
+            Rectangle zoom = _zoom;
+            if (!zoom.IsEmpty && (winW != _zoomWinW || winH != _zoomWinH || h != _zoomHwnd))
+            {
+                DropZoom(_clock(), h != _zoomHwnd ? "another window is read now" : "the window changed size");
+                zoom = Rectangle.Empty;
+            }
+            if (!zoom.IsEmpty) { srcW = zoom.Width; srcH = zoom.Height; }
             int w = FrameWidth;
             int hgt = Math.Max(64, srcH * w / srcW);
 
@@ -1664,12 +1830,23 @@ namespace AutoClicker.Utils
                     g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
                     {
                         var full = _fullBmp;
+                        // The whole window goes into _fullBmp — or, read up close, into _winBmp, and its part into _fullBmp.
+                        Bitmap target = full;
+                        if (!zoom.IsEmpty)
+                        {
+                            if (_winBmp == null || _winBmp.Width != winW || _winBmp.Height != winH)
+                            {
+                                try { _winBmp?.Dispose(); } catch { }
+                                _winBmp = new Bitmap(winW, winH, PixelFormat.Format24bppRgb);
+                            }
+                            target = _winBmp;
+                        }
                         bool captured = false;
                         if (testFrame != null)
                         {
-                            using (var gt = Graphics.FromImage(full))
+                            using (var gt = Graphics.FromImage(target))
                             {
-                                gt.DrawImage(testFrame, new Rectangle(0, 0, srcW, srcH));
+                                gt.DrawImage(testFrame, new Rectangle(0, 0, winW, winH));
                             }
                             captured = true;
                         }
@@ -1680,7 +1857,7 @@ namespace AutoClicker.Utils
                         {
                             try
                             {
-                                using (var gp = Graphics.FromImage(full))
+                                using (var gp = Graphics.FromImage(target))
                                 {
                                     IntPtr hdc = gp.GetHdc();
                                     try { captured = PrintWindow(h, hdc, PW_RENDERFULLCONTENT); }
@@ -1692,9 +1869,16 @@ namespace AutoClicker.Utils
                         if (!captured)
                         {
                             // Screen copy (foreground path, or PrintWindow refused).
-                            using (var gf = Graphics.FromImage(full))
+                            using (var gf = Graphics.FromImage(target))
                             {
-                                gf.CopyFromScreen(r.Left, r.Top, 0, 0, new Size(srcW, srcH));
+                                gf.CopyFromScreen(r.Left, r.Top, 0, 0, new Size(winW, winH));
+                            }
+                        }
+                        if (!zoom.IsEmpty)
+                        {
+                            using (var gz = Graphics.FromImage(full))
+                            {
+                                gz.DrawImage(target, new Rectangle(0, 0, srcW, srcH), zoom, GraphicsUnit.Pixel);
                             }
                         }
                         g.DrawImage(full, 0, 0, w, hgt);
@@ -2221,6 +2405,14 @@ namespace AutoClicker.Utils
             _speakerCorrX100 = double.IsNaN(winnerCorr)
                 ? -1000
                 : (int)Math.Round(Math.Max(-1.0, Math.Min(1.0, winnerCorr)) * 100.0);
+            }
+
+            // 7. No face at full view for a while: a small one (a face cam) looked for at full resolution, and read up close
+            // (round 47). Outside the slot lock: a look costs a few YuNet passes.
+            if (!blank)
+            {
+                try { MaybeLookCloser(now, h, winW, winH); }
+                catch (Exception lex) { Logger.Swallow("Face closer look", lex); }
             }
         }
 

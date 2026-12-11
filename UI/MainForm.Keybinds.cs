@@ -13,6 +13,13 @@ namespace AutoClicker.UI
         private readonly Dictionary<HotkeyAction, HotkeyCaptureControl> _bindingControls
             = new Dictionary<HotkeyAction, HotkeyCaptureControl>();
 
+        /// <summary>Each row's action name, so a row whose key a turned-off feature let go of can be dimmed (round 65).</summary>
+        private readonly Dictionary<HotkeyAction, Label> _keybindNameLabels = new Dictionary<HotkeyAction, Label>();
+
+        /// <summary>Each section's heading with the actions under it, in page order (see RefreshKeybindFeatureMarks).</summary>
+        private readonly List<KeyValuePair<KeybindSectionHeading, List<HotkeyAction>>> _keybindSections
+            = new List<KeyValuePair<KeybindSectionHeading, List<HotkeyAction>>>();
+
         private Label _keybindsDirtyLabel;
         private Label _keybindsWarnLabel;
         private Label _keyboardInfoLabel;
@@ -559,6 +566,8 @@ namespace AutoClicker.UI
             // in one run, in the order the actions happened to be added, was a list you searched rather than read —
             // "Next profile" sat between "Emergency stop" and "Increase interval".
             _bindingControls.Clear();
+            _keybindNameLabels.Clear();
+            _keybindSections.Clear();
             bool firstSection = true;
             foreach (var section in HotkeyActions.InSections())
             {
@@ -576,10 +585,13 @@ namespace AutoClicker.UI
                 page.Controls.Add(heading);
                 y = heading.Bottom + 6;
                 firstSection = false;
+                var sectionActions = new List<HotkeyAction>();
                 foreach (var info in section.Value)
                 {
                     y += AddKeybindRow(page, info, y);
+                    sectionActions.Add(info.Action);
                 }
+                _keybindSections.Add(new KeyValuePair<KeybindSectionHeading, List<HotkeyAction>>(heading, sectionActions));
             }
 
             // Twenty-six actions, and on a typical setup five or six are bound. Finding
@@ -605,6 +617,7 @@ namespace AutoClicker.UI
                 _keybindTable.Add(page.Controls[i]);
             }
             _keybindsPage = page;
+            RefreshKeybindFeatureMarks();
             RelayoutKeybindNotices();
             // Coming into view (the window may have been scaled, or a notice changed while the
             // page was hidden) and on resize: cheap when nothing moved.
@@ -640,6 +653,7 @@ namespace AutoClicker.UI
             label.Width = 270;
             label.AutoSize = false;
             label.Height = 24;
+            _keybindNameLabels[info.Action] = label;
 
             var capture = new HotkeyCaptureControl
             {
@@ -657,6 +671,8 @@ namespace AutoClicker.UI
 
             _bindingControls[info.Action] = capture;
             capture.HotkeyChanged += OnKeybindEdited;
+            // Right-click: Clear this key / Use the default (round 65) — clearing was Backspace alone, said only in the help.
+            capture.ContextMenuStrip = KeyFieldMenu();
             // Both translated: a screen reader announces these, and neither was
             // going through the translator — the name was raw concatenation and the
             // description came straight off the metadata table.
@@ -725,6 +741,45 @@ namespace AutoClicker.UI
                 TextAlign = ContentAlignment.MiddleLeft;
             }
 
+            /// <summary>
+            /// A quiet note after the title, in <see cref="NoteColor"/> — "— Clicker is turned off in Settings" for a
+            /// section whose keys a turned-off feature let go of (round 65). Null for none.
+            /// </summary>
+            public string Note
+            {
+                get => _note;
+                set { if (!string.Equals(_note, value, StringComparison.Ordinal)) { _note = value; Invalidate(); } }
+            }
+            private string _note;
+
+            public Color NoteColor
+            {
+                get => _noteColor;
+                set { if (_noteColor != value) { _noteColor = value; Invalidate(); } }
+            }
+            private Color _noteColor = Color.Gray;
+
+            private Font _noteFont;
+
+            private Font NoteFont
+            {
+                get
+                {
+                    if (_noteFont == null || _noteFont.Size != Font.Size || !_noteFont.FontFamily.Equals(Font.FontFamily))
+                    {
+                        _noteFont?.Dispose();
+                        _noteFont = new Font(Font.FontFamily, Font.Size, FontStyle.Regular);
+                    }
+                    return _noteFont;
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) { _noteFont?.Dispose(); _noteFont = null; }
+                base.Dispose(disposing);
+            }
+
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
@@ -735,6 +790,17 @@ namespace AutoClicker.UI
                                                          TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                     int x0 = text.Width + Font.Height / 3;
                     int x1 = ClientSize.Width - 1;
+                    // The note, then the rule after it (the note ends in "…" before it would run off the heading).
+                    if (!string.IsNullOrEmpty(_note) && x1 - x0 > Font.Height * 2)
+                    {
+                        const TextFormatFlags noteFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+                                                          TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+                        int room = x1 - x0;
+                        Size note = TextRenderer.MeasureText(e.Graphics, _note, NoteFont, new Size(int.MaxValue, Height), noteFlags);
+                        int w = Math.Min(room, note.Width);
+                        TextRenderer.DrawText(e.Graphics, _note, NoteFont, new Rectangle(x0, 0, w, ClientSize.Height), _noteColor, noteFlags);
+                        x0 += w + Font.Height / 3;
+                    }
                     if (x1 - x0 < Font.Height) { return; }
                     int y = ClientSize.Height / 2 + 1;
                     using (var pen = new Pen(Color.FromArgb(80, ForeColor), 1f))
@@ -744,6 +810,129 @@ namespace AutoClicker.UI
                 }
                 catch (Exception ex) { Utils.Logger.Swallow("KeybindSectionHeading.OnPaint", ex); }
             }
+        }
+
+        // ── A key field's right-click menu (round 65) ──────────────────────────────────────────────────────────────────
+
+        private ContextMenuStrip _keyFieldMenu;
+        private ToolStripMenuItem _keyFieldClear, _keyFieldDefault;
+
+        /// <summary>
+        /// The one menu every key field shares: "Clear this key" and "Use the default: F6" (only for an action that has a
+        /// default, greyed when the field already holds it). Each acts like the key press it stands for — the page is then
+        /// unsaved and re-checked for clashes, and Save applies it — so nothing about saving changes.
+        /// </summary>
+        private ContextMenuStrip KeyFieldMenu()
+        {
+            if (_keyFieldMenu != null) { return _keyFieldMenu; }
+            var menu = new ContextMenuStrip { ShowImageMargin = false };
+            _keyFieldClear = new ToolStripMenuItem(Utils.Localization.T("Clear this key"));
+            _keyFieldDefault = new ToolStripMenuItem(" ");
+            menu.Items.Add(_keyFieldClear);
+            menu.Items.Add(_keyFieldDefault);
+            menu.Opening += (s, e) =>
+            {
+                try
+                {
+                    var field = menu.SourceControl as HotkeyCaptureControl;
+                    HotkeyAction? action = ActionOfKeyField(field);
+                    if (field == null || !action.HasValue) { e.Cancel = true; return; }
+                    _keyFieldClear.Enabled = field.Hotkey != null && field.Hotkey.IsValid;
+                    HotkeyDefinition def = DefaultHotkeyFor(action.Value);
+                    bool hasDefault = def != null && def.IsValid;
+                    _keyFieldDefault.Visible = hasDefault;
+                    if (hasDefault)
+                    {
+                        _keyFieldDefault.Text = Utils.Localization.F("Use the default: {0}", MenuText(def.ToDisplayString()));
+                        // Compared as combinations (HotkeyDefinition.SameCombination), not by the display text.
+                        _keyFieldDefault.Enabled = !(field.Hotkey != null && field.Hotkey.IsValid && field.Hotkey.SameCombination(def));
+                    }
+                }
+                catch (Exception ex) { Utils.Logger.Swallow("KeyFieldMenu/Opening", ex); e.Cancel = true; }
+            };
+            _keyFieldClear.Click += (s, e) =>
+            {
+                if (menu.SourceControl is HotkeyCaptureControl field) { field.SetByUser(new HotkeyDefinition()); }
+            };
+            _keyFieldDefault.Click += (s, e) =>
+            {
+                if (menu.SourceControl is HotkeyCaptureControl field && ActionOfKeyField(field) is HotkeyAction a)
+                {
+                    HotkeyDefinition def = DefaultHotkeyFor(a);
+                    if (def != null && def.IsValid) { field.SetByUser(def); }
+                }
+            };
+            _keyFieldMenu = menu;
+            return menu;
+        }
+
+        /// <summary>The action whose key <paramref name="field"/> holds; null when it is none of the page's.</summary>
+        private HotkeyAction? ActionOfKeyField(HotkeyCaptureControl field)
+        {
+            if (field == null) { return null; }
+            foreach (KeyValuePair<HotkeyAction, HotkeyCaptureControl> kv in _bindingControls)
+            {
+                if (ReferenceEquals(kv.Value, field)) { return kv.Key; }
+            }
+            return null;
+        }
+
+        /// <summary>The key <paramref name="action"/> has on a fresh install (a new object each time); null for none.</summary>
+        private static HotkeyDefinition DefaultHotkeyFor(HotkeyAction action)
+        {
+            foreach (HotkeyBinding b in HotkeyActions.DefaultBindings())
+            {
+                if (b != null && b.Action == action) { return b.Hotkey; }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The rows whose keys a feature turned off in Settings › Disable features has let go of: the action's name dimmed,
+        /// and the section's heading saying why — "— Clicker is turned off in Settings" — with the whole story on hover.
+        /// Before (round 65) a turned-off Clicker's F6 / F9 / F8 looked exactly like working keys; only a notice up in the
+        /// stack listed them. The keys stay as they are, editable, for when the feature is back on. Run when the tab is
+        /// built, when a feature is turned off or on, and after a theme change (the colours are the theme's).
+        /// </summary>
+        private void RefreshKeybindFeatureMarks()
+        {
+            if (_theme == null || _settings == null || _keybindNameLabels.Count == 0) { return; }
+            try
+            {
+                foreach (KeyValuePair<HotkeyAction, Label> kv in _keybindNameLabels)
+                {
+                    Label name = kv.Value;
+                    if (name == null || name.IsDisposed) { continue; }
+                    Color want = HotkeyLetGo(kv.Key) ? _theme.TextMuted : _theme.Text;
+                    if (name.ForeColor != want) { name.ForeColor = want; }
+                }
+                foreach (KeyValuePair<KeybindSectionHeading, List<HotkeyAction>> section in _keybindSections)
+                {
+                    KeybindSectionHeading heading = section.Key;
+                    if (heading == null || heading.IsDisposed) { continue; }
+                    TempoFeature? off = null;
+                    foreach (HotkeyAction a in section.Value)
+                    {
+                        TempoFeature? f = FeatureOf(a);
+                        if (f.HasValue && HotkeyLetGo(a)) { off = f; break; }
+                    }
+                    heading.NoteColor = _theme.TextMuted;
+                    // Under its own name ("Clicker", "Macros"…) the note doesn't repeat it; the Second cursor section names the
+                    // Clicker it goes with.
+                    heading.Note = !off.HasValue ? null
+                        : string.Equals(heading.Text, FeatureName(off.Value), StringComparison.CurrentCultureIgnoreCase)
+                            ? Utils.Localization.T("— turned off in Settings")
+                            : Utils.Localization.F("— {0} is turned off in Settings", FeatureName(off.Value));
+                    if (_tips != null)
+                    {
+                        TipStyle.Set(_tips, heading, off.HasValue
+                            ? Utils.Localization.F("{0} is turned off in Settings › Disable features: the keys below do nothing in Tempo for now, and reach your game instead. They stay set here and work again once it is turned back on.",
+                                             FeatureName(off.Value))
+                            : null);
+                    }
+                }
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("RefreshKeybindFeatureMarks", ex); }
         }
 
         // ── The notice stack ────────────────────────────────────────────────────────────────
@@ -1357,7 +1546,7 @@ namespace AutoClicker.UI
                             HotkeyAction? a = ActionFiredBy(step.VirtualKey, ctrl, alt, shift, win);
                             if (!a.HasValue) { continue; }
                             // One line per macro+key, however many times the macro presses it.
-                            if (!seen.Add(m.Name + " " + step.VirtualKey)) { continue; }
+                            if (!seen.Add(m.Name + "\0" + step.VirtualKey)) { continue; }
                             hits.Add(Utils.Localization.F("{0} (macro “{1}”) → “{2}”",
                                 MacroAction.KeyName(step.VirtualKey), m.Name,
                                 HotkeyActions.LabelFor(a.Value)));

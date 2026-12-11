@@ -597,7 +597,7 @@ namespace AutoClicker.UI
         private static string FormatDuration(double ms)
         {
             if (ms < 1000) { return ((int)Math.Round(ms)) + " ms"; }
-            if (ms < 60000) { return (ms / 1000.0).ToString("0.0") + " s"; }
+            if (ms < 60000) { return (ms / 1000.0).ToString("0.0", Utils.Localization.NumberCulture) + " s"; }
             int totalSec = (int)Math.Round(ms / 1000.0);
             return (totalSec / 60) + " m " + (totalSec % 60).ToString("00") + " s";
         }
@@ -674,9 +674,9 @@ namespace AutoClicker.UI
                 if (added > 0)
                 {
                     RefreshPointsList();
-                    _statusState.Text = added == 1
+                    ShowStatusNote(added == 1
                         ? Utils.Localization.T("Captured 1 point")
-                        : Utils.Localization.F("Captured {0} points", added);
+                        : Utils.Localization.F("Captured {0} points", added));
                 }
 
                 ShowPageWindowsAfterPick(hiddenWindows);
@@ -833,7 +833,7 @@ namespace AutoClicker.UI
             {
                 where += "  •  " + Utils.Localization.T("off-screen");
             }
-            _statusState.Text = where;
+            ShowStatusNote(where);
         }
 
         private void OnRemovePoint(object sender, EventArgs e)
@@ -1161,7 +1161,7 @@ namespace AutoClicker.UI
             });
             RefreshPointsList();
 
-            _statusState.Text = Utils.Localization.F("Added point at ({0}, {1})", x, y);
+            ShowStatusNote(Utils.Localization.F("Added point at ({0}, {1})", x, y));
         }
 
         /// <summary>Flips anti-freeze protection on/off and reflects it in the UI.</summary>
@@ -1185,8 +1185,8 @@ namespace AutoClicker.UI
             UpdateIntervalHint();
             RepaintSpeedLabel();
 
-            _statusState.Text = Utils.Localization.T(
-                _settings.AntiFreezeEnabled ? "Anti-freeze on" : "Anti-freeze off");
+            ShowStatusNote(Utils.Localization.T(
+                _settings.AntiFreezeEnabled ? "Anti-freeze on" : "Anti-freeze off"));
         }
 
         /// <summary>

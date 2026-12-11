@@ -849,7 +849,7 @@ namespace AutoClicker.UI
                 _stopPlayBtn.Enabled = true;
                 RefreshBusyLock();
                 if (_playOnceBtn != null) _playOnceBtn.Enabled = false;
-                _statusState.Text = Utils.Localization.T("Playing macro");
+                RefreshStatusState();   // ● Playing macro, with its dot and colour (round 62)
                 _macroProgressBar.Value = 0;
                 _playbackCurrentLoop = 0;
                 _macroProgressLabel.Text = Utils.Localization.T("Playing…");
@@ -905,6 +905,9 @@ namespace AutoClicker.UI
                 catch (Exception ex) { Utils.Logger.Swallow("ScriptFailed handler", ex); }
             });
 
+            // Round 64: Windows refusing the macro's input — said once a run, where the user is (a card, not a box over the game).
+            _player.InputRefused += (s, refused) => UiInvoke(() => OnMacroInputRefused(refused));
+
             _player.PlaybackFinished += (s, e) => UiInvoke(() =>
             {
                 _stopPlayBtn.Enabled = false;
@@ -912,7 +915,8 @@ namespace AutoClicker.UI
                 // instead of blindly enabling Play (which could enable it with no
                 // selection if the list changed during playback).
                 RefreshMacroButtons();
-                _statusState.Text = Utils.Localization.T("Idle");
+                // Back to the clicker's state with its dot — it read a grey "Idle" with none after every macro (round 62).
+                RefreshStatusState();
                 _macroProgressBar.Value = 0;
                 // Answer "why did my clicker stop?" where the person is already looking.
                 // Stopping it is the right call (see StopClickerBecause) but doing it in
@@ -920,6 +924,12 @@ namespace AutoClicker.UI
                 _macroProgressLabel.Text = _clickerYieldedToMacro
                     ? Utils.Localization.T("Ready. The auto-clicker was stopped for this macro.")
                     : Utils.Localization.T("Ready.");
+                // Round 64: a run an error ended says so where the user is looking (a failing Script step has its own card).
+                string endReason = _player?.LastEndReason;
+                if (endReason != null && endReason.StartsWith("an error", StringComparison.Ordinal))
+                {
+                    _macroProgressLabel.Text = Utils.Localization.T("Playback stopped: something went wrong. Live debug has the details.");
+                }
                 _clickerYieldedToMacro = false;
                 Macro played = _playingMacro;
                 _playingMacro = null;
@@ -973,6 +983,36 @@ namespace AutoClicker.UI
         /// indicator and the Live Monitor's highlight. Queued at most once at a time by the
         /// StepExecuted handler, and reads the NEWEST position when it runs.
         /// </summary>
+        /// <summary>
+        /// The playing macro's progress for the status bar (round 62): "▸ 45%  ·  Loop 2 / 5  ·  ~1:20 left", or for endless loops
+        /// "▸ Loop 3 (∞)  ·  step 12 / 40" — what the Macros tab shows, readable from every tab (the bar showed a clicker run's
+        /// progress, never a macro's). Null when nothing plays or the totals aren't known yet.
+        /// </summary>
+        private string MacroProgressForStatusBar()
+        {
+            if (_player == null || !_player.IsPlaying || _playbackTotalSteps <= 0) { return null; }
+            long packed = System.Threading.Interlocked.Read(ref _playbackStepLatest);
+            int index = packed >= 0 ? (int)(packed & 0xFFFFFFFFL) : -1;
+            int loop = packed >= 0 ? (int)(packed >> 32) : Math.Max(1, _playbackCurrentLoop);
+            if (loop < 1) { loop = 1; }
+            string loopWord = Utils.Localization.T("Loop");
+            if (_playbackTotalLoops <= 0)
+            {
+                return "▸ " + loopWord + " " + loop + " (∞)  ·  " + Utils.Localization.T("step") + " "
+                       + Math.Max(1, index + 1) + " / " + _playbackTotalSteps;
+            }
+            long done = (long)(loop - 1) * _playbackTotalSteps + Math.Max(0, index + 1);
+            long all = (long)_playbackTotalLoops * _playbackTotalSteps;
+            int pct = all > 0 ? (int)Math.Max(0, Math.Min(100, done * 100 / all)) : 0;
+            string text = "▸ " + pct + "%  ·  " + loopWord + " " + loop + " / " + _playbackTotalLoops;
+            if (_playbackTotalEstimateMs > 0)
+            {
+                double leftMs = Math.Max(0, _playbackTotalEstimateMs - (DateTime.UtcNow - _playbackStartUtc).TotalMilliseconds);
+                text += "  ·  " + Utils.Localization.F("~{0} left", FormatDuration(TimeSpan.FromMilliseconds(leftMs)));
+            }
+            return text;
+        }
+
         private void ShowPlaybackStep()
         {
             // Cleared first, so a step executed while this runs queues the next update.
@@ -1468,11 +1508,11 @@ namespace AutoClicker.UI
             {
                 long min = ms / 60_000;
                 double rem = (ms - min * 60_000) / 1000.0;
-                return $"{min}m {rem:0.0}s";
+                return string.Create(Localization.NumberCulture, $"{min}m {rem:0.0}s");
             }
             if (ms >= 1_000)
             {
-                return $"{ms / 1000.0:0.00}s";
+                return string.Create(Localization.NumberCulture, $"{ms / 1000.0:0.00}s");
             }
             return ms + "ms";
         }
@@ -1851,6 +1891,11 @@ namespace AutoClicker.UI
             {
                 return;
             }
+            // The countdown pumped messages: a macro may have started meanwhile, or Macros been turned off (round 57).
+            if (recCountdown > 0 && (MacrosOff || (_player != null && _player.IsBusy)))
+            {
+                return;
+            }
 
             // CONFLICT with camera-relative movement, and a silent one. While it is armed
             // it swallows the physical W/A/S/D so it can inject its own re-mixed keys — so
@@ -1910,6 +1955,7 @@ namespace AutoClicker.UI
                 return;
             }
 
+            _recordStartedUtc = DateTime.UtcNow;   // round 64: Live debug's "recording for N s"
             _recordBtn.Enabled = false;
             RefreshBusyLock();
             _stopRecordBtn.Enabled = true;
@@ -1921,7 +1967,7 @@ namespace AutoClicker.UI
                     + "Bind/press the Record or Emergency-stop hotkey to finish.")
                 : Utils.Localization.T("Recording… bind/press the Record or Emergency-stop hotkey to finish.");
             _clickerYieldedToMacro = false;
-            _statusState.Text = Utils.Localization.T("Recording macro");
+            RefreshStatusState();   // ● Recording macro, in red (round 62)
 
             // Show a small always-on-top REC badge so the user knows recording is
             // live even when this window is not focused.
@@ -2052,9 +2098,11 @@ namespace AutoClicker.UI
             }
 
             _lastRecorded = _recorder.Stop();
+            _lastTakeEndedUtc = DateTime.UtcNow;   // round 64: Live debug
+            _lastTakeSteps = _lastRecorded?.StepCount ?? 0;
             _recordBtn.Enabled = true;
             _stopRecordBtn.Enabled = false;
-            _statusState.Text = Utils.Localization.T("Idle");
+            RefreshStatusState();
             _liveRecording = false;
             _recordGroup?.Invalidate();   // its title dot back to green
             HideRecordingIndicator();
@@ -2436,8 +2484,9 @@ namespace AutoClicker.UI
                 return;
             }
 
-            // The countdown pumps messages: anything could have started meanwhile.
-            if (_player.IsBusy)
+            // The countdown pumps messages: anything could have started meanwhile — or Macros been turned off (turning them
+            // off cancels the countdown; this is the backstop for one that ended in the same moment).
+            if (_player.IsBusy || MacrosOff)
             {
                 return;
             }
@@ -2476,10 +2525,10 @@ namespace AutoClicker.UI
             _playingMacro = macro;
             PopulateLiveMonitor(macro);
 
-            // Track run statistics.
+            // Track run statistics. Saved once playback is under way (below): the whole library is written for it — 1.1 MB on the
+            // user's PC (21 macros) — and every macro started that much later, after its countdown (round 64).
             macro.TimesPlayed++;
             macro.LastPlayedUtc = DateTime.UtcNow;
-            _macros.Save();
 
             // Same conflict as recording, from the other direction. Playback drives the
             // keyboard; the movement engine is ALSO driving it, holding W/A/S/D down and
@@ -2496,7 +2545,7 @@ namespace AutoClicker.UI
             // StopClickerBecause.
             _clickerYieldedToMacro = StopClickerBecause("a macro is driving the pointer");
 
-            _statusState.Text = Utils.Localization.T("Playing macro");
+            // (The status bar's "● Playing macro" comes with PlaybackStarted, once the player really plays.)
             ShowMacroIndicator(macro.Name);
 
             // Get out of the way during playback (same option as recording), but only
@@ -2527,7 +2576,16 @@ namespace AutoClicker.UI
             System.Threading.Interlocked.Exchange(ref _playbackStepLatest, -1);
             System.Threading.Volatile.Write(ref _playbackLoopLatest, 0);
             _player.Play(macro, loops, speed, loopDelayMs);
+
+            // The play count and time, written now that the macro plays on its own thread (round 64: they were written before
+            // it started — the library's whole file, on this thread — and the macro waited for the disk).
+            var saveClock = System.Diagnostics.Stopwatch.StartNew();
+            _macros.Save();
+            _lastMacroSaveMs = saveClock.Elapsed.TotalMilliseconds;
         }
+
+        /// <summary>How long the last save of the macro library took (ms; Live debug).</summary>
+        private double _lastMacroSaveMs = -1;
 
         /// <summary>True if <paramref name="hWnd"/> belongs to Tempo (main window, an
         /// owned dialog, or one of its overlays) rather than an external app.</summary>
@@ -3702,6 +3760,258 @@ namespace AutoClicker.UI
             if (hk.Key != System.Windows.Forms.Keys.None)
             {
                 _recorder.ExcludedVirtualKeys.Add((int)hk.Key);
+            }
+        }
+
+        // ── Round 64 (2026-12-09, the user: "improve; live debug and marcos") ───────────────────────────────────────────────
+        //
+        // Windows refusing a macro's input, said while it plays; and Live debug's Macros section, which did not exist — a macro
+        // that "did nothing", ran long or short, or ended early left nothing to read there.
+
+        private DateTime _recordStartedUtc, _lastTakeEndedUtc;
+        private int _lastTakeSteps;
+
+        /// <summary>The playback said Windows refuses its input (once a run): a card naming the app in front, and why.</summary>
+        private void OnMacroInputRefused(long refused)
+        {
+            try
+            {
+                string app = FrontAppForRefusal(out bool? above);
+                string text = above == true && app != null
+                    ? Localization.F("Windows is refusing the macro's clicks and key presses: {0} runs as administrator, and Windows "
+                                     + "lets no app below that send it input. Run Tempo as administrator too (right-click Tempo › Run as "
+                                     + "administrator), or start {0} normally.", app)
+                    : Localization.T("Windows is refusing the macro's clicks and key presses — the app in front may run as "
+                                     + "administrator, or a Windows prompt or the lock screen is up. Tempo can't send input to those.");
+                Logger.Warn("[Macro] told the user Windows refuses the macro's input (" + refused + " so far; in front: "
+                            + (app ?? "unknown") + (above == true ? ", runs as administrator" : above == false ? ", not above Tempo" : ", Windows won't say") + ").");
+                _macroInputRefusedApp = app == null ? "not known (no app, or Windows would not name it)"
+                                      : app + (above == true ? " (runs as administrator)" : above == false ? " (not above Tempo)" : "");
+                TempoNotify(9000, Localization.T("Macro input blocked"), text, ToolTipIcon.Warning, always: true);
+            }
+            catch (Exception ex) { Logger.Swallow("OnMacroInputRefused", ex); }
+        }
+
+        /// <summary>The app in front when the last refusal was told (Live debug).</summary>
+        private string _macroInputRefusedApp;
+
+        /// <summary>
+        /// The app in front ("game.exe") for the refusal card, and whether it runs above Tempo — as administrator while Tempo does
+        /// not: true; false; null when Windows won't say. Null name: no app, or Tempo itself.
+        /// </summary>
+        private static string FrontAppForRefusal(out bool? above)
+        {
+            above = null;
+            try
+            {
+                IntPtr fg = AutoClicker.Native.NativeMethods.GetForegroundWindow();
+                if (fg == IntPtr.Zero) { return null; }
+                AutoClicker.Native.NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+                if (pid == 0 || pid == (uint)Environment.ProcessId) { return null; }
+                string name = null;
+                // The process list needs no access to the process itself: it names an app running as administrator too.
+                try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) { name = p.ProcessName; } } catch { }
+                above = RunsAboveTempo(pid);
+                return string.IsNullOrEmpty(name) ? null : name + ".exe";
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Whether process <paramref name="pid"/> runs as administrator while Tempo does not (null: Windows won't say).</summary>
+        private static bool? RunsAboveTempo(uint pid)
+        {
+            if (TempoRunsElevated()) { return false; }   // nothing a normal app runs is above an elevated Tempo
+            IntPtr process = RefusalOpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (process == IntPtr.Zero) { return null; }
+            try
+            {
+                if (!RefusalOpenProcessToken(process, 0x0008 /* TOKEN_QUERY */, out IntPtr token))
+                {
+                    // An elevated app's token is closed to a normal one: that refusal is the answer.
+                    return System.Runtime.InteropServices.Marshal.GetLastWin32Error() == 5 ? true : (bool?)null;
+                }
+                try { return TokenElevated(token); }
+                finally { RefusalCloseHandle(token); }
+            }
+            finally { RefusalCloseHandle(process); }
+        }
+
+        private static bool? _tempoElevated;
+
+        /// <summary>Whether Tempo itself runs as administrator (asked once).</summary>
+        private static bool TempoRunsElevated()
+        {
+            if (_tempoElevated.HasValue) { return _tempoElevated.Value; }
+            bool elevated = false;
+            try
+            {
+                using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                {
+                    if (RefusalOpenProcessToken(me.Handle, 0x0008, out IntPtr token))
+                    {
+                        try { elevated = TokenElevated(token) == true; }
+                        finally { RefusalCloseHandle(token); }
+                    }
+                }
+            }
+            catch { }
+            _tempoElevated = elevated;
+            return elevated;
+        }
+
+        private static bool? TokenElevated(IntPtr token)
+        {
+            // TOKEN_ELEVATION is one DWORD: TokenIsElevated.
+            if (!RefusalGetTokenInformation(token, 20 /* TokenElevation */, out int isElevated, sizeof(int), out _)) { return null; }
+            return isElevated != 0;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true)]
+        private static extern IntPtr RefusalOpenProcess(uint access, bool inherit, uint pid);
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "OpenProcessToken", SetLastError = true)]
+        private static extern bool RefusalOpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "GetTokenInformation", SetLastError = true)]
+        private static extern bool RefusalGetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CloseHandle")]
+        private static extern bool RefusalCloseHandle(IntPtr handle);
+
+        // macros.json's size, looked at once every 15 s (it is a file on disk; Live debug rebuilds twice a second).
+        private long _macroFileBytes = -1;
+        private long _macroFileLookedAt;
+
+        /// <summary>
+        /// Live debug's Macros section (round 64): the library (macros, steps, the file, the last save), the quick-play keys and what
+        /// each plays, the playback now or the last run (how it ended, its loops, how late its steps came, anti-AFK's moments,
+        /// input Windows refused), the recorder and the last take, a countdown on screen. Counts and names the user gave — no step.
+        /// </summary>
+        private void AppendMacroStats(System.Text.StringBuilder sb)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            int count = 0, steps = 0, favourites = 0;
+            foreach (Macro m in _macros.Macros)
+            {
+                if (m == null) { continue; }
+                count++;
+                steps += m.Actions?.Count ?? 0;
+                if (m.IsFavorite) { favourites++; }
+            }
+            long now = Environment.TickCount64;
+            if (_macroFileBytes < 0 || now - _macroFileLookedAt > 15000)
+            {
+                _macroFileLookedAt = now;
+                try
+                {
+                    var fi = new System.IO.FileInfo(MacroStore.GetMacrosPath());
+                    _macroFileBytes = fi.Exists ? fi.Length : 0;
+                }
+                catch { _macroFileBytes = 0; }
+            }
+            sb.Append("Macros: ").Append(count).Append(" in the library (").Append(steps.ToString("N0", inv)).Append(" steps")
+              .Append(favourites > 0 ? ", " + favourites + " pinned" : "").Append(") · macros.json ")
+              .Append(_macroFileBytes >= 1048576 ? (_macroFileBytes / 1048576.0).ToString("0.0", inv) + " MB" : (_macroFileBytes / 1024) + " KB")
+              .Append(_lastMacroSaveMs >= 0 ? ", the last save on Play took " + _lastMacroSaveMs.ToString("0", inv) + " ms" : "")
+              .Append(" · recycle bin ").Append(_macros.RecycleBin.Count);
+            if (MacrosOff) { sb.Append(" · ⚠ turned OFF in Settings › Disable features"); }
+            sb.AppendLine();
+
+            // The quick-play keys: what each plays now — a missing one is a key that does nothing.
+            var slots = new System.Text.StringBuilder();
+            for (int slot = 1; slot <= 3; slot++)
+            {
+                string wanted = MacroSlotName(slot);
+                Macro plays = !string.IsNullOrEmpty(wanted) ? _macros.GetByName(wanted) : MacroAtListPosition(slot - 1);
+                if (slots.Length > 0) { slots.Append(" · "); }
+                slots.Append('#').Append(slot).Append(' ');
+                if (!string.IsNullOrEmpty(wanted) && plays == null) { slots.Append("⚠ “").Append(wanted).Append("” is gone"); }
+                else if (plays == null) { slots.Append("nothing (unset, and no macro at that place in the list)"); }
+                else
+                {
+                    string nth = slot == 1 ? "1st" : slot == 2 ? "2nd" : "3rd";
+                    slots.Append('“').Append(plays.Name).Append('”').Append(string.IsNullOrEmpty(wanted) ? " (unset: the " + nth + " in the list)" : "");
+                }
+            }
+            sb.Append("  Quick-play: ").Append(slots).AppendLine();
+
+            // The playback.
+            if (_player != null)
+            {
+                sb.Append("  Playback: ");
+                if (_player.IsPlaying)
+                {
+                    long packed = System.Threading.Interlocked.Read(ref _playbackStepLatest);
+                    int step = packed >= 0 ? (int)(packed & 0xFFFFFFFFL) + 1 : 0;
+                    int loop = packed >= 0 ? (int)(packed >> 32) : 0;
+                    sb.Append("playing “").Append(_player.RunName).Append("” · loop ").Append(Math.Max(1, loop)).Append(" / ")
+                      .Append(_player.RunLoops <= 0 ? "∞" : _player.RunLoops.ToString(inv)).Append(" · step ").Append(step).Append(" / ")
+                      .Append(_playbackTotalSteps).Append(" · ×").Append(_player.RunSpeed.ToString("0.0#", inv)).Append(" · ")
+                      .Append(FormatAgo((DateTime.UtcNow - _player.RunStartedUtc).TotalSeconds)).Append(" in")
+                      .Append(_player.IsYielded ? " · standing still for anti-AFK now" : "");
+                }
+                else if (_player.RunStartedUtc != default(DateTime))
+                {
+                    DateTime ended = _player.RunEndedUtc ?? DateTime.UtcNow;
+                    sb.Append("idle · the last run “").Append(_player.RunName).Append("” ").Append(_player.LastEndReason ?? "ended")
+                      .Append(" ").Append(FormatAgo((DateTime.UtcNow - ended).TotalSeconds)).Append(" ago, after ")
+                      .Append(FormatAgo((ended - _player.RunStartedUtc).TotalSeconds)).Append(", ").Append(_player.RunLoopsDone)
+                      .Append(" loop(s) played of ").Append(_player.RunLoops <= 0 ? "∞" : _player.RunLoops.ToString(inv));
+                    if (_player.LastEndReason != null && _player.LastEndReason.StartsWith("an error", StringComparison.Ordinal)) { sb.Append("  ⚠"); }
+                }
+                else
+                {
+                    sb.Append("idle · nothing played this session");
+                }
+                if (_player.Yields > 0)
+                {
+                    sb.Append(" · stood still for anti-AFK ").Append(_player.Yields).Append("× (")
+                      .Append((_player.YieldedMs / 1000.0).ToString("0.0", inv)).Append(" s)");
+                }
+                if (_player.IsBusy && !_player.IsPlaying) { sb.Append(" · ⚠ a stopped run's last step has not returned yet"); }
+                if (_macroCountdown != null) { sb.Append(" · a countdown is on screen"); }
+                sb.AppendLine();
+                string timing = _player.DescribeTiming();
+                if (timing != null) { sb.Append("  Timing (").Append(_player.IsPlaying ? "this run" : "the last run").Append("): ").Append(timing).AppendLine(); }
+                long refusedRun = _player.RunStartedUtc != default(DateTime) ? _player.RefusedThisRun : 0;
+                long refusedAll = AutoClicker.Engine.InputSimulator.RefusedCount;
+                if (refusedAll > 0)
+                {
+                    long at = AutoClicker.Engine.InputSimulator.LastRefusedTick;
+                    sb.Append("  ⚠ Input Windows refused: ").Append(refusedAll).Append(" this session (").Append(refusedRun)
+                      .Append(" in the ").Append(_player.IsPlaying ? "run playing now" : "last run").Append(")")
+                      .Append(at != 0 ? ", the last " + FormatAgo((now - at) / 1000.0) + " ago" : "")
+                      .Append(_macroInputRefusedApp != null ? " · in front then: " + _macroInputRefusedApp : "").AppendLine();
+                }
+            }
+
+            // The recorder.
+            if (_recorder != null)
+            {
+                sb.Append("  Recorder: ");
+                if (_recorder.IsRecording)
+                {
+                    sb.Append("recording · ").Append(_liveTake.Count).Append(" step(s) so far, ")
+                      .Append(FormatAgo((DateTime.UtcNow - _recordStartedUtc).TotalSeconds))
+                      .Append(_recorder.RecordCamera ? " · camera turns" : _recorder.RecordMovements ? " · positions" : " · no movement")
+                      .Append(_recorder.RecordKeyboard ? ", keys" : ", no keys")
+                      .Append(_appendTarget != null ? " · appending to “" + _appendTarget.Name + "”" : "");
+                }
+                else if (_lastTakeEndedUtc != default(DateTime))
+                {
+                    AutoClicker.Engine.MacroRecorder.TakeReport take = _recorder.LastTake;
+                    sb.Append("idle · the last take ").Append(FormatAgo((DateTime.UtcNow - _lastTakeEndedUtc).TotalSeconds)).Append(" ago: ")
+                      .Append(_lastTakeSteps).Append(" step(s) kept");
+                    if (take != null)
+                    {
+                        if (take.OwnWindowInput > 0) { sb.Append(", ").Append(take.OwnWindowInput).Append(" input(s) on Tempo's own window left out"); }
+                        if (take.HotkeyPresses > 0) { sb.Append(", ").Append(take.HotkeyPresses).Append(" Tempo hotkey press(es) left out"); }
+                        if (take.CameraSteps > 0) { sb.Append(", ").Append(take.CameraSteps).Append(" camera step(s)"); }
+                        if (take.LooksLikeCamera) { sb.Append(" · ⚠ a game held the pointer: “…as camera turns” would replay it"); }
+                    }
+                }
+                else
+                {
+                    sb.Append("idle · nothing recorded this session");
+                }
+                sb.AppendLine();
             }
         }
 

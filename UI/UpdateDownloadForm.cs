@@ -139,11 +139,16 @@ namespace AutoClicker.UI
             _status.Text = Localization.T("Cancelling…");
         }
 
+        /// <summary>Set by the worker's last word, just before it closes the window (round 62).</summary>
+        private volatile bool _finished;
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             // Closing any other way (Alt+F4) while the worker runs would leave it downloading
             // into a dialog that no longer exists. Treat it as Cancel and let the worker close us.
-            if (_worker != null && _worker.IsAlive && DialogResult == DialogResult.None)
+            // Round 62: not told apart by DialogResult — for a modal window WinForms has set it to Cancel before this runs, so
+            // Alt+F4 closed the window at once and the update went on downloading (and preparing) behind it.
+            if (!_finished && _worker != null && _worker.IsAlive)
             {
                 e.Cancel = true;
                 CancelDownload();
@@ -207,6 +212,7 @@ namespace AutoClicker.UI
 
             Post(() =>
             {
+                _finished = true;
                 if (ok)
                 {
                     StagedPath = staged;

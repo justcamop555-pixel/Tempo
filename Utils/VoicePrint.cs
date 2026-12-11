@@ -346,37 +346,15 @@ namespace AutoClicker.Utils
 
         private static bool Download(string finalPath, out string why)
         {
+            // Round 62: through ModelFetch — a stall or a drop is carried on by itself (up to four tries), and a part file that
+            // is already whole (the move into place failed last time) is checked and moved, not fetched again.
             string part = finalPath + ".part";
-            long already = 0;
-            try { var p = new FileInfo(part); if (p.Exists) { already = p.Length; } } catch { already = 0; }
-            if (already > ModelBytes) { TryDelete(part); already = 0; }
-            var request = (HttpWebRequest)WebRequest.Create(ModelUrl);
-            request.Method = "GET";
-            request.UserAgent = "Tempo/" + (UpdateChecker.CurrentVersion?.ToString() ?? "1.0");
-            request.Timeout = 20000;
-            request.ReadWriteTimeout = 120000;
-            request.AllowAutoRedirect = true;        // GitHub hands release files out from its download host
-            request.Proxy = SystemProxy.Get();
-            request.KeepAlive = false;
-            if (already > 0 && already < ModelBytes) { try { request.AddRange(already); } catch { already = 0; } }
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (Stream source = response.GetResponseStream())
+            if (!ModelFetch.Fetch(ModelUrl, part, ModelBytes, (have, total) => Interlocked.Exchange(ref _downloadedBytes, have),
+                                  null, null, CancellationToken.None, Path.GetFileName(finalPath), out _))
             {
-                bool resuming = already > 0 && response.StatusCode == HttpStatusCode.PartialContent;
-                if (!resuming) { already = 0; }
-                using (var dest = new FileStream(part, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    var buffer = new byte[131072];
-                    long total = already;
-                    int read;
-                    while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        dest.Write(buffer, 0, read);
-                        total += read;
-                        Interlocked.Exchange(ref _downloadedBytes, total);
-                        if (total > ModelBytes) { break; }
-                    }
-                }
+                // (ModelFetch's own message is for a window, translated; this one goes to the log, where the [Model] lines say why.)
+                why = "the download did not finish — it carries on next time (the [Model] lines say why)";
+                return false;
             }
             var info = new FileInfo(part);
             if (!info.Exists || info.Length != ModelBytes)
@@ -386,20 +364,14 @@ namespace AutoClicker.Utils
                 if (info.Exists && info.Length > ModelBytes) { TryDelete(part); }
                 return false;
             }
-            string hash;
-            using (var sha = SHA256.Create())
-            using (var fs = File.OpenRead(part))
-            {
-                hash = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
-            }
+            string hash = ModelFetch.Sha256Of(part, null);
             if (hash != ModelSha256)
             {
                 TryDelete(part);
                 why = "the downloaded file is not the published one (SHA-256 " + hash.Substring(0, 12) + "…) — deleted";
                 return false;
             }
-            try { if (File.Exists(finalPath)) { File.Delete(finalPath); } } catch { }
-            File.Move(part, finalPath);
+            ModelFetch.MoveIntoPlace(part, finalPath);
             why = "downloaded and checked";
             return true;
         }

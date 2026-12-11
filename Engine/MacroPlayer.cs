@@ -14,6 +14,9 @@ namespace AutoClicker.Engine
         private readonly object _sync = new object();
         private Thread _worker;
         private ManualResetEventSlim _stopSignal = new ManualResetEventSlim(false);
+        /// <summary>Wakes every wait of the playback: set by <see cref="Stop"/>, and by anti-AFK asking for a moment
+        /// (<see cref="YieldForAntiAfk"/>). Each wait then sees which it was.</summary>
+        private readonly ManualResetEventSlim _wake = new ManualResetEventSlim(false);
         private volatile bool _playing;
         private bool _disposed;
         private bool _smooth;
@@ -98,8 +101,29 @@ namespace AutoClicker.Engine
                 double speed = speedMultiplier <= 0 ? 1.0 : speedMultiplier;
                 int delay = loopDelayMs < 0 ? 0 : loopDelayMs;
                 _stopSignal.Reset();
+                _wake.Reset();
+                _yieldWanted = false;
+                _goOn.Set();
+                _parked.Reset();
                 _playing = true;
                 LastRunCompletedNaturally = true;   // Stop() flips this off.
+                // Round 64: how this run ends, its timing, and input Windows refuses during it.
+                LastEndReason = null;
+                _refusedAtStart = InputSimulator.RefusedCount;
+                _refusedTold = false;
+                lock (_timing)
+                {
+                    _lateCount = 0;
+                    _lateNext = 0;
+                    _lateWorstMs = 0;
+                    _reanchors = 0;
+                }
+                RunName = snapshot.Name ?? "";
+                RunLoops = loopCount;
+                RunSpeed = speed;
+                RunStartedUtc = DateTime.UtcNow;
+                RunEndedUtc = null;
+                RunLoopsDone = 0;
 
                 _worker = new Thread(() => PlaybackLoop(snapshot, loopCount, speed, delay))
                 {
@@ -120,6 +144,174 @@ namespace AutoClicker.Engine
         /// </summary>
         public bool LastRunCompletedNaturally { get; private set; }
 
+        // ── Round 64 (2026-12-09, the user: "improve; … marcos") ──────────────────────────────────────────────────────────────
+        //
+        //  - How a run ended. A Script step set to stop the macro on failure, and an error in the playback, both ended the run with
+        //    LastRunCompletedNaturally still true: the UI chimed and said "Macro '…' finished (N loops)" over a run that had failed.
+        //  - Input Windows refused (InputSimulator.RefusedCount): a macro played into an app running as administrator did nothing,
+        //    and nothing said why. The first refusal of a run is raised once (InputRefused), on the playback thread.
+        //  - How late the steps came against the timeline (WaitUntil), and the hitches it had to give up on (over CatchUpCapMs):
+        //    for Live debug, which had no macro section at all.
+
+        /// <summary>How the last run ended, in English (Live debug): "finished", "stopped", "a script step failed (x.py)", "an error (…)".
+        /// Null while one plays.</summary>
+        public string LastEndReason { get; private set; }
+
+        /// <summary>The run playing now, or the last one (Live debug): its macro's name, loops asked (0 = endless), speed, when it
+        /// started and ended, and the loops it finished.</summary>
+        public string RunName { get; private set; } = "";
+        public int RunLoops { get; private set; }
+        public double RunSpeed { get; private set; } = 1.0;
+        public DateTime RunStartedUtc { get; private set; }
+        public DateTime? RunEndedUtc { get; private set; }
+        public int RunLoopsDone { get; private set; }
+
+        /// <summary>Raised once per run, on the playback thread, the first time Windows refuses the macro's input; the argument is
+        /// how many inputs it has refused in the run so far.</summary>
+        public event EventHandler<long> InputRefused;
+
+        private long _refusedAtStart;
+        private bool _refusedTold;
+
+        /// <summary>Inputs Windows refused in the run playing now, or in the last one.</summary>
+        public long RefusedThisRun => Math.Max(0, InputSimulator.RefusedCount - _refusedAtStart);
+
+        // The steps' lateness against the timeline: the last 512 waits (ms), the worst, and the hitches the timeline gave up on.
+        private readonly object _timing = new object();
+        private readonly double[] _late = new double[512];
+        private int _lateCount, _lateNext, _reanchors;
+        private double _lateWorstMs;
+
+        /// <summary>"waits on time: median 0.2 ms late, 95% 0.9 ms, worst 3.1 ms over 405 waits; 1 hitch over 250 ms let go" — or null
+        /// before any wait.</summary>
+        public string DescribeTiming()
+        {
+            lock (_timing)
+            {
+                int n = Math.Min(_lateCount, _late.Length);
+                if (n == 0) { return null; }
+                var copy = new double[n];
+                Array.Copy(_late, copy, n);
+                Array.Sort(copy);
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                return "waits on time: median " + copy[n / 2].ToString("0.0", inv) + " ms late, 95% "
+                       + copy[Math.Min(n - 1, (int)(n * 0.95))].ToString("0.0", inv) + " ms, worst " + _lateWorstMs.ToString("0.0", inv)
+                       + " ms over the last " + n + " wait(s)"
+                       + (_reanchors > 0 ? "; " + _reanchors + " hitch(es) over " + CatchUpCapMs.ToString("0", inv) + " ms let go (the rest kept its gaps)" : "");
+            }
+        }
+
+        /// <summary>The worst lateness of the run (ms) and its hitches let go (tests).</summary>
+        internal double WorstLateMs { get { lock (_timing) { return _lateWorstMs; } } }
+        internal int Reanchors { get { lock (_timing) { return _reanchors; } } }
+
+        private void NoteLate(double ms, bool reanchored)
+        {
+            lock (_timing)
+            {
+                _late[_lateNext] = ms;
+                _lateNext = (_lateNext + 1) % _late.Length;
+                _lateCount++;
+                if (ms > _lateWorstMs) { _lateWorstMs = ms; }
+                if (reanchored) { _reanchors++; }
+            }
+        }
+
+        /// <summary>After a step: the first input of the run Windows refused is told, once (see InputRefused).</summary>
+        private void TellRefusedOnce()
+        {
+            if (_refusedTold) { return; }
+            long refused = InputSimulator.RefusedCount - _refusedAtStart;
+            if (refused <= 0) { return; }
+            _refusedTold = true;
+            Logger.Warn("[Macro] Windows refused the macro's input (" + refused + " so far in this run) — the app in front may run as "
+                        + "administrator, or a Windows prompt or the lock screen is up.");
+            try { InputRefused?.Invoke(this, refused); }
+            catch (Exception ex) { Logger.Swallow("MacroPlayer.InputRefused", ex); }
+        }
+
+        // ── Anti-AFK's moment (round 61) ────────────────────────────────────────────────────────────
+        //
+        // Roblox anti-AFK used to wait out a playing macro altogether: an eight-hour grind in one client, and every other
+        // client in a game was disconnected for idling at 20 minutes. Now anti-AFK asks the playback for a moment: it
+        // stops at its next safe point — before a step, or inside a plain wait — with no key or button of its own held
+        // down, and stands still there while anti-AFK makes its presses; then it carries on, everything after moved on by
+        // the time it stood still, so every gap is played as recorded. A macro that holds a key all along has no safe
+        // point: the request lapses, and anti-AFK tries again later. Never inside a glide or a camera turn — the rest of it
+        // would be already due — nor during a Script step (another process).
+        private readonly ManualResetEventSlim _parked = new ManualResetEventSlim(false);
+        private readonly ManualResetEventSlim _goOn = new ManualResetEventSlim(true);
+        private volatile bool _yieldWanted;
+        /// <summary>The longest a moment holds the playback, should anti-AFK never say "go on".</summary>
+        private const int YieldLimitMs = 30000;
+
+        /// <summary>How many times, and for how long in all (ms), the playback has stood still for anti-AFK.</summary>
+        public int Yields { get; private set; }
+        public double YieldedMs { get; private set; }
+
+        /// <summary>True while the playback stands still for anti-AFK.</summary>
+        public bool IsYielded => _parked.IsSet;
+
+        /// <summary>
+        /// Anti-AFK asks for a moment without input from the macro. Waits up to <paramref name="maxWaitMs"/> for the playback
+        /// to reach a safe point; true once it stands still there (until <see cref="EndYield"/>), false when none came in time
+        /// (a key held all along, a Script step running) or nothing plays. Any thread but the playback's own.
+        /// </summary>
+        public bool YieldForAntiAfk(int maxWaitMs)
+        {
+            if (_disposed || !_playing || ReferenceEquals(Thread.CurrentThread, _worker)) { return false; }
+            _goOn.Reset();
+            _parked.Reset();
+            _yieldWanted = true;
+            _wake.Set();
+            // Looked at every 50 ms: a macro that ends meanwhile (its last loop, or a stop) answers at once, not at the limit.
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (_playing)
+            {
+                if (_parked.Wait(50))
+                {
+                    if (_playing) { return true; }
+                    break;
+                }
+                if (waited.ElapsedMilliseconds >= maxWaitMs) { break; }
+            }
+            EndYield();
+            return false;
+        }
+
+        /// <summary>The moment is over: the playback carries on.</summary>
+        public void EndYield()
+        {
+            _yieldWanted = false;
+            _goOn.Set();
+        }
+
+        /// <summary>
+        /// Playback thread, at a safe point: stands still while anti-AFK wants a moment; returns for how long (ms), for the
+        /// timeline. 0 when no moment is wanted, or the macro holds a key or button down (a later safe point decides).
+        /// </summary>
+        private double ParkIfWanted()
+        {
+            if (!_yieldWanted || !_playing) { return 0; }
+            if (_pressedKeys.Count > 0 || _pressedButtons.Count > 0 || _pressedXButtons.Count > 0) { return 0; }
+            var stood = System.Diagnostics.Stopwatch.StartNew();
+            _parked.Set();
+            try
+            {
+                WaitHandle.WaitAny(new[] { _goOn.WaitHandle, _stopSignal.WaitHandle }, YieldLimitMs);
+            }
+            finally
+            {
+                _parked.Reset();
+                _yieldWanted = false;
+                _goOn.Set();
+            }
+            double ms = stood.Elapsed.TotalMilliseconds;
+            Yields++;
+            YieldedMs += ms;
+            return ms;
+        }
+
         public void Stop()
         {
             Thread toJoin = null;
@@ -132,7 +324,9 @@ namespace AutoClicker.Engine
 
                 _playing = false;
                 LastRunCompletedNaturally = false;
+                if (LastEndReason == null) { LastEndReason = "stopped"; }
                 _stopSignal.Set();
+                _wake.Set();
                 toJoin = _worker;
             }
 
@@ -209,15 +403,25 @@ namespace AutoClicker.Engine
 
                     for (int i = 0; i < actions.Count && _playing; i++)
                     {
+                        // Anti-AFK's moment, between two steps (round 61): everything after moves on by it.
+                        double stood = ParkIfWanted();
+                        if (stood > 0)
+                        {
+                            intendedMs += stood;
+                            arrived = false;   // the pointer is taken to the next step's place by the step itself
+                        }
                         _scriptStep = i + 1;
                         MacroAction action = actions[i];
                         MacroAction next = i + 1 < actions.Count ? actions[i + 1]
                                          : wrapsStraightOn ? actions[0] : null;
                         arrived = ExecuteAction(action, next, arrived, speed, clock, ref intendedMs);
+                        TellRefusedOnce();   // round 64: Windows refusing the macro's input is said, once a run
                         StepExecuted?.Invoke(this, i);
                     }
 
                     loopsDone++;
+                    // A loop cut short by a stop is not one played (round 64, Live debug's "loops played").
+                    if (_playing) { RunLoopsDone = loopsDone; }
 
                     // Wait between loops (but not after the final one), on the same
                     // timeline so the loop cadence stays exact too.
@@ -240,6 +444,9 @@ namespace AutoClicker.Engine
             catch (Exception ex)
             {
                 Logger.Error("[Macro] exception during playback.", ex);
+                // Round 64: not a run that finished — the UI chimed "finished" over it.
+                LastRunCompletedNaturally = false;
+                if (LastEndReason == null) { LastEndReason = "an error (" + ex.GetType().Name + ")"; }
             }
             finally
             {
@@ -247,6 +454,8 @@ namespace AutoClicker.Engine
                 // typically because the user stopped playback mid-way through.
                 ReleaseHeldInputs();
 
+                if (LastEndReason == null) { LastEndReason = LastRunCompletedNaturally ? "finished" : "stopped"; }
+                RunEndedUtc = DateTime.UtcNow;
                 _playing = false;
                 PlaybackFinished?.Invoke(this, EventArgs.Empty);
             }
@@ -505,12 +714,29 @@ namespace AutoClicker.Engine
         /// </summary>
         private bool WaitUntilTime(System.Diagnostics.Stopwatch clock, double targetMs)
         {
-            double remaining = targetMs - clock.Elapsed.TotalMilliseconds;
-            if (remaining <= 0)
+            while (true)
             {
-                return !_playing;
+                double remaining = targetMs - clock.Elapsed.TotalMilliseconds;
+                if (remaining <= 0)
+                {
+                    return !_playing;
+                }
+                if (!PreciseWait.Wait(remaining, _wake))
+                {
+                    return !_playing;
+                }
+                if (!_playing)
+                {
+                    return true;
+                }
+                // Woken by anti-AFK asking for a moment: it waits for the end of this glide or camera turn (the next plain
+                // wait or step) — standing still in the middle of one would leave the rest of it already due.
+                _wake.Reset();
+                if (!_playing)
+                {
+                    return true;   // a stop that came in between
+                }
             }
-            return PreciseWait.Wait(remaining, _stopSignal) || !_playing;
         }
 
         // How far the real clock may fall behind the intended timeline before we drop the
@@ -530,17 +756,40 @@ namespace AutoClicker.Engine
         /// </summary>
         private bool WaitUntil(System.Diagnostics.Stopwatch clock, ref double intendedMs)
         {
-            double now = clock.Elapsed.TotalMilliseconds;
-            double remaining = intendedMs - now;
-            if (remaining <= 0)
+            while (true)
             {
-                if (now - intendedMs > CatchUpCapMs)
+                double now = clock.Elapsed.TotalMilliseconds;
+                double remaining = intendedMs - now;
+                if (remaining <= 0)
                 {
-                    intendedMs = now;
+                    bool reanchor = now - intendedMs > CatchUpCapMs;
+                    // Round 64: how late this wait ended against the timeline (Live debug's "waits on time").
+                    NoteLate(now - intendedMs, reanchor);
+                    if (reanchor)
+                    {
+                        intendedMs = now;
+                    }
+                    return !_playing;
                 }
-                return !_playing;
+                if (!PreciseWait.Wait(remaining, _wake))
+                {
+                    // The wait ran its time: how late it ended against the timeline (round 64, Live debug).
+                    NoteLate(Math.Max(0, clock.Elapsed.TotalMilliseconds - intendedMs), false);
+                    return !_playing;
+                }
+                if (!_playing)
+                {
+                    return true;
+                }
+                // Woken by anti-AFK asking for a moment (round 61): stood still here, the wait goes on after it, its end
+                // moved on by as long — so the gap is played as recorded. Holding a key, it waits on instead.
+                _wake.Reset();
+                if (!_playing)
+                {
+                    return true;   // a stop that came in between
+                }
+                intendedMs += ParkIfWanted();
             }
-            return PreciseWait.Wait(remaining, _stopSignal);
         }
 
         /// <param name="next">The step that runs after this one (null at the very end) — a
@@ -778,8 +1027,12 @@ namespace AutoClicker.Engine
 
             if (action.ScriptOnFailure == ScriptFailureAction.StopMacro)
             {
+                // Round 64: a run a failing script stopped did not finish — it was announced as finished (chime and all).
+                LastRunCompletedNaturally = false;
+                LastEndReason = "a script step failed (" + name + ")";
                 _playing = false;
                 _stopSignal.Set();
+                _wake.Set();
             }
         }
 
@@ -823,8 +1076,9 @@ namespace AutoClicker.Engine
             }
 
             Stop();
-            _stopSignal.Dispose();
             _disposed = true;
+            EndYield();
+            _stopSignal.Dispose();
         }
     }
 }

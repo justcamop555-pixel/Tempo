@@ -129,11 +129,15 @@ namespace AutoClicker.UI
         /// </summary>
         private void UpdateRunQos()
         {
-            bool running = (_engine != null && _engine.IsRunning && !_engine.IsPaused)
-                           || (_player != null && _player.IsPlaying)
+            bool clicking = _engine != null && _engine.IsRunning && !_engine.IsPaused;
+            bool playing = _player != null && _player.IsPlaying;
+            bool running = clicking || playing
                            || _liveRecording
                            || (_movement != null && _movement.IsRunning);
             AutoClicker.Engine.RunQos.SetRunning(running);
+            // Round 61: a run left to itself (AFK) must not end because the PC went to sleep — clicks sent to a window in the
+            // background, and a macro's long waits, don't count for Windows' sleep timer.
+            AutoClicker.Engine.RunQos.SetKeepAwake(clicking || playing, clicking ? "the clicker runs" : "a macro plays");
         }
 
         private bool WantShortcutGuard()

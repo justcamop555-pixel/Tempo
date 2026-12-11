@@ -153,8 +153,8 @@ namespace AutoClicker.UI
         private static string LegendText(string label, long value, long total, int detail)
         {
             double pct = total > 0 ? value * 100.0 / total : 0;
-            if (detail >= 2) { return $"{label}  {value:N0}  ({pct:0}%)"; }
-            if (detail == 1) { return $"{label}  {value:N0}"; }
+            if (detail >= 2) { return string.Create(Utils.Localization.NumberCulture, $"{label}  {value:N0}  ({pct:0}%)"); }
+            if (detail == 1) { return string.Create(Utils.Localization.NumberCulture, $"{label}  {value:N0}"); }
             return label;
         }
 

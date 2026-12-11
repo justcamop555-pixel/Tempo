@@ -38,6 +38,8 @@ namespace AutoClicker.UI
         private readonly HeaderStrip _strip;
         private readonly RoundedButton _pinBtn;
         private readonly RoundedButton _dockBtn;
+        /// <summary>The strip buttons' tips (round 54: a tab's window had none of its own).</summary>
+        private readonly ToolTip _tips = new ToolTip { AutoPopDelay = 20000, InitialDelay = 450, ReshowDelay = 100 };
         private Theme _theme;
 
         // The shared wallpaper (owned and animated by the main window — never disposed here).
@@ -197,6 +199,9 @@ namespace AutoClicker.UI
             _strip.Controls.Add(_pinBtn);
             _strip.Controls.Add(_dockBtn);
             _strip.Resize += (s, e) => LayoutStrip();
+            TipStyle.Set(_tips, _dockBtn, Utils.Localization.T("Puts this page back into the main window, as a tab."));
+            TipStyle.Set(_tips, _pinBtn, Utils.Localization.T(
+                "Keeps this window above every other window, even while you use another app. Click again to stop."));
 
             _host = new ModernTabControl { Dock = DockStyle.Fill };
 
@@ -662,6 +667,7 @@ namespace AutoClicker.UI
                 if (ReferenceEquals(InUse, this)) { InUse = null; }
                 try { _compositeOff?.Stop(); _compositeOff?.Dispose(); } catch { }
                 _compositeOff = null;
+                try { _tips.Dispose(); } catch { }
             }
             base.Dispose(disposing);
         }

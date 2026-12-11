@@ -469,19 +469,31 @@ namespace AutoClicker.Utils
                    || string.Equals(process, "LiveCaptions", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>Whether this Windows has Live Captions at all (LiveCaptions.exe ships with Windows 11 22H2 and later).</summary>
+        /// <summary>
+        /// Whether this Windows has Live Captions at all (LiveCaptions.exe ships with Windows 11 22H2 and later). Asked once
+        /// per run (the Captions tab reads it on every refresh since round 47); <see cref="InstalledForTest"/> stands in.
+        /// </summary>
         public static bool IsInstalled
         {
             get
             {
-                try
-                {
-                    return System.IO.File.Exists(System.IO.Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.System), "LiveCaptions.exe"));
-                }
-                catch { return false; }
+                if (InstalledForTest.HasValue) { return InstalledForTest.Value; }
+                return _installed.Value;
             }
         }
+
+        private static readonly Lazy<bool> _installed = new Lazy<bool>(() =>
+        {
+            try
+            {
+                return System.IO.File.Exists(System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System), "LiveCaptions.exe"));
+            }
+            catch { return false; }
+        });
+
+        /// <summary>Test seam for <see cref="IsInstalled"/> (a harness on Windows 11 playing Windows 10).</summary>
+        internal static bool? InstalledForTest;
 
         /// <summary>Whether the Live Captions program is running (it can be, with its bar switched off).</summary>
         public static bool IsProcessRunning

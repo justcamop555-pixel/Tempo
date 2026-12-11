@@ -275,7 +275,14 @@ namespace AutoClicker.UI
                         break;
                     case TempoFeature.Captions:
                         if (_captionMoveMode) { ToggleCaptionMoveMode(); }
-                        if (_captionsActive && !_captionToggleBusy)
+                        if (_captionToggleBusy)
+                        {
+                            // A toggle is half-way (turning captions on shows the one-time note about speaker labels, and
+                            // messages run while it is up): stopped the moment it is done (CaptionToggleDone). Skipped
+                            // outright before, so a start under way carried on into a running engine (round 57).
+                            _stopCaptionsWhenFree = true;
+                        }
+                        else if (_captionsActive)
                         {
                             _captionToggleBusy = true;
                             try { SetCaptionsActive(false); }
@@ -286,6 +293,24 @@ namespace AutoClicker.UI
                 }
             }
             catch (Exception ex) { Logger.Swallow("StopFeature " + feature, ex); }
+        }
+
+        /// <summary>Live Captions was turned off while a caption toggle was half-way: stop them once it is done.</summary>
+        private bool _stopCaptionsWhenFree;
+
+        /// <summary>
+        /// A caption toggle has finished (ToggleLiveCaptions, StartCaptionsAutomatically): if Live Captions was turned off
+        /// meanwhile, they stop now — whatever the toggle did.
+        /// </summary>
+        private void CaptionToggleDone()
+        {
+            if (!_stopCaptionsWhenFree) { return; }
+            _stopCaptionsWhenFree = false;
+            if (CaptionsOff && _captionsActive && !_captionToggleBusy)
+            {
+                Logger.Info("[Features] Live Captions was turned off while captions were being switched on — stopped now.");
+                StopFeature(TempoFeature.Captions);
+            }
         }
 
         /// <summary>The Clicker tab's position mode is Multi-Point.</summary>
@@ -303,6 +328,11 @@ namespace AutoClicker.UI
         private bool RefuseIfOff(TempoFeature feature)
         {
             if (!FeatureOff(feature)) { return false; }
+            // Every refusal counted for Live debug, the quiet ones too (AppendFeatureStats).
+            _featureRefusals.TryGetValue(feature, out int refusedSoFar);
+            _featureRefusals[feature] = refusedSoFar + 1;
+            _featureLastRefused = feature;
+            _featureLastRefusedUtc = DateTime.UtcNow;
             long now = Environment.TickCount64;
             if (_featureRefusedTicks.TryGetValue(feature, out long last) && now - last < 5000) { return true; }
             _featureRefusedTicks[feature] = now;
@@ -315,6 +345,60 @@ namespace AutoClicker.UI
             }
             catch (Exception ex) { Logger.Swallow("RefuseIfOff", ex); }
             return true;
+        }
+
+        // How many starts each turned-off feature refused this session, and the last one (Live debug).
+        private readonly Dictionary<TempoFeature, int> _featureRefusals = new Dictionary<TempoFeature, int>();
+        private TempoFeature _featureLastRefused;
+        private DateTime _featureLastRefusedUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// Live debug (round 57): which features are turned off, how many starts something asked of them this session, and
+        /// whether being off holds as it should — none of their keys still live, each one's tab covered. Silent about the
+        /// last two while they hold, a warning when not: the answer to "did my key still reach Tempo?" without the log.
+        /// </summary>
+        private void AppendFeatureStats(System.Text.StringBuilder sb)
+        {
+            var off = new List<string>();
+            foreach (TempoFeature f in AllFeatures) { if (FeatureOff(f)) { off.Add(FeatureEnglishName(f)); } }
+            sb.Append("Features: ").Append(off.Count == 0 ? "all on" : string.Join(", ", off) + " turned off");
+            int refused = 0;
+            foreach (int n in _featureRefusals.Values) { refused += n; }
+            if (refused > 0)
+            {
+                sb.Append(" · ").Append(refused).Append(refused == 1 ? " start refused" : " starts refused").Append(" this session (last: ")
+                  .Append(FeatureEnglishName(_featureLastRefused)).Append(", ")
+                  .Append(AgoText(DateTime.UtcNow - _featureLastRefusedUtc)).Append(')');
+            }
+            // Being off, checked: the keys let go are not registered, and each turned-off tab is covered where its page is.
+            var live = new List<string>();
+            if (_settings?.Bindings != null && _hotkeys != null)
+            {
+                foreach (HotkeyBinding b in _settings.Bindings)
+                {
+                    if (b?.Hotkey == null || !b.Hotkey.IsValid || !HotkeyLetGo(b.Action)) { continue; }
+                    if (_hotkeys.RouteOf(b.Action.ToString()) != Native.GlobalHotkeyManager.BindRoute.None)
+                    {
+                        live.Add(b.Hotkey.ToDisplayString().Replace(" + ", "+"));
+                    }
+                }
+            }
+            if (live.Count > 0) { sb.Append("  ⚠ let go but still bound: ").Append(string.Join(", ", live)); }
+            var uncovered = new List<string>();
+            foreach (TempoFeature f in AllFeatures)
+            {
+                if (!FeatureOff(f)) { continue; }
+                TabPage tab = TabByKey(FeatureKey(f));
+                TabPage host = tab != null ? PageHost(tab) : null;
+                if (host == null) { continue; }   // no tab yet: nothing to cover
+                if (!_featureCovers.TryGetValue(f, out FeatureOffCover cover) || cover.IsDisposed || !cover.Covering
+                    || !ReferenceEquals(cover.Parent, host))
+                {
+                    uncovered.Add(FeatureEnglishName(f));
+                }
+            }
+            if (uncovered.Count > 0) { sb.Append("  ⚠ turned off but its tab is not covered: ").Append(string.Join(", ", uncovered)); }
+            sb.AppendLine();
         }
 
         /// <summary>The Clicker refuses a run in Multi-Point mode while Multi-Point is off (its other modes still run).</summary>
@@ -342,6 +426,8 @@ namespace AutoClicker.UI
             SyncFeatureControls();
             RefreshFeatureCovers();
             RefreshFeatureNavRows();
+            // The Keybinds tab dims the rows whose keys a turned-off feature let go of (round 65).
+            RefreshKeybindFeatureMarks();
         }
 
         /// <summary>
@@ -415,6 +501,7 @@ namespace AutoClicker.UI
                 cover.TurnOnClicked += (s, e) => SetFeatureOff(f, false, "its tab");
                 StyleAccentButton(cover.Button);
                 _featureCovers[feature] = cover;
+                RefreshFeatureCoverTips();
             }
             cover.SetText(Localization.F("{0} is turned off", FeatureName(feature)), FeatureOffBody(feature),
                           Localization.F("Turn on {0}", FeatureName(feature)));
@@ -446,6 +533,7 @@ namespace AutoClicker.UI
                 cover.Covering = true;
                 cover.Visible = true;
                 cover.BringToFront();
+                GuardPageFocus(feature, host);
                 // A control under the cover that had the focus would still take keys: the cover's button has it now.
                 if (wasFocusedInside) { cover.Button.Focus(); }
                 return;
@@ -454,6 +542,7 @@ namespace AutoClicker.UI
             cover.Covering = true;
             if (!cover.Visible) { cover.Visible = true; }
             cover.BringToFront();
+            GuardPageFocus(feature, host);
             // A page whose scrolling was turned back on behind the lock's back (it is a plain ScrollableControl, or the
             // lock came off): held off again here, at every refresh.
             if (host is BackdropTabPage held && !held.ScrollLocked) { held.ScrollLocked = true; }
@@ -477,8 +566,116 @@ namespace AutoClicker.UI
             }
         }
 
+        // ── The keyboard and a covered page (round 57) ─────────────────────────────────────────────────────────────────
+        //
+        // The cover kept Tab on its button once the focus was there — but Tab from outside the page walked straight into the
+        // controls under it: they come before the cover in the window's order (WinForms numbers a control added later after
+        // the others). Measured with all four features off (scratchpad/featstress): from the sidebar, Tab reached 32 controls
+        // under the Clicker's cover, 29 under Macros', 9 under Multi-Point's and 12 under Captions' — a profile made, a macro's
+        // statistics reset, a point captured, by keys pressed on a tab that shows nothing but "turned off". Now the focus that
+        // comes into a covered page goes to the cover's button, and Tab there goes on past the page (FeatureOffCover). The
+        // controls themselves are left as Tempo set them: several are enabled and disabled by Tempo as it runs (the Clicker's
+        // Stop button and Burst card, Multi-Point's point buttons), and holding them disabled would have had to guess what
+        // to give back.
+
+        /// <summary>A covered page whose controls keep the focus off themselves: the page, and each of its own controls hooked.</summary>
+        private sealed class FocusGuard
+        {
+            public TabPage Page;
+            public readonly List<Control> Hooked = new List<Control>();
+        }
+
+        /// <summary>The focus guard of each covered feature's page (GuardPageFocus).</summary>
+        private readonly Dictionary<TempoFeature, FocusGuard> _focusGuards = new Dictionary<TempoFeature, FocusGuard>();
+
+        /// <summary>
+        /// The focus that comes into a covered page goes to the cover's button. Watched on each of the page's own controls as
+        /// well as on the page: a tab page raises Enter only when the focus comes in from outside its tab control — and the
+        /// tab control itself takes the focus, so Tab from it into the page raised nothing on the page (measured: the walk
+        /// still stopped on all 32 controls under the Clicker's cover). A card's or a button's own Enter always comes.
+        /// </summary>
+        private void GuardPageFocus(TempoFeature feature, TabPage host)
+        {
+            if (host == null) { return; }
+            if (_focusGuards.TryGetValue(feature, out FocusGuard guard))
+            {
+                if (ReferenceEquals(guard.Page, host))
+                {
+                    foreach (Control c in host.Controls) { HookCoveredPart(guard, c); }   // anything added while it was off
+                    return;
+                }
+                UnguardPageFocus(feature);
+            }
+            guard = new FocusGuard { Page = host };
+            _focusGuards[feature] = guard;
+            host.Enter += OnCoveredPartEnter;
+            host.ControlAdded += OnCoveredPageControlAdded;
+            foreach (Control c in host.Controls) { HookCoveredPart(guard, c); }
+        }
+
+        private void HookCoveredPart(FocusGuard guard, Control c)
+        {
+            if (c == null || c is FeatureOffCover || c.IsDisposed || guard.Hooked.Contains(c)) { return; }
+            c.Enter += OnCoveredPartEnter;
+            guard.Hooked.Add(c);
+        }
+
+        /// <summary>A control put on a covered page while it is off (a hint, a list's empty line) is watched too.</summary>
+        private void OnCoveredPageControlAdded(object sender, ControlEventArgs e)
+        {
+            foreach (FocusGuard guard in _focusGuards.Values)
+            {
+                if (ReferenceEquals(guard.Page, sender)) { HookCoveredPart(guard, e.Control); }
+            }
+        }
+
+        private void UnguardPageFocus(TempoFeature feature)
+        {
+            if (!_focusGuards.TryGetValue(feature, out FocusGuard guard)) { return; }
+            _focusGuards.Remove(feature);
+            if (guard.Page != null)
+            {
+                guard.Page.Enter -= OnCoveredPartEnter;
+                guard.Page.ControlAdded -= OnCoveredPageControlAdded;
+            }
+            foreach (Control c in guard.Hooked) { c.Enter -= OnCoveredPartEnter; }
+            guard.Hooked.Clear();
+        }
+
+        /// <summary>The focus came into a covered page, or into one of its controls (Tab, Tempo focusing a box, anything).</summary>
+        private void OnCoveredPartEnter(object sender, EventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) { return; }
+            // A moment later, not inside the focus change WinForms is still making.
+            try { BeginInvoke((Action)KeepFocusOffCovered); }
+            catch (Exception ex) { Logger.Swallow("OnCoveredPartEnter", ex); }
+        }
+
+        /// <summary>A control under a cover that has the focus gives it to that cover's button.</summary>
+        private void KeepFocusOffCovered()
+        {
+            try
+            {
+                Control focused = Control.FromChildHandle(GetFocus());
+                if (focused == null || focused.IsDisposed) { return; }
+                foreach (KeyValuePair<TempoFeature, FocusGuard> kv in _focusGuards)
+                {
+                    TabPage page = kv.Value.Page;
+                    if (page == null || page.IsDisposed || !FeatureOff(kv.Key) || !page.Contains(focused)) { continue; }
+                    if (!_featureCovers.TryGetValue(kv.Key, out FeatureOffCover cover) || cover.IsDisposed || !cover.Covering) { continue; }
+                    if (!cover.Contains(focused) && cover.Button.CanFocus) { cover.Button.Focus(); }
+                    return;
+                }
+            }
+            catch (Exception ex) { Logger.Swallow("KeepFocusOffCovered", ex); }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetFocus();
+
         private void Uncover(TempoFeature feature)
         {
+            UnguardPageFocus(feature);
             if (_featureCovers.TryGetValue(feature, out FeatureOffCover cover) && !cover.IsDisposed && cover.Parent != null)
             {
                 cover.Covering = false;
@@ -549,6 +746,24 @@ namespace AutoClicker.UI
                 ? Localization.F("Its hotkeys ({0}) are let go, so a game can use those keys.", keys)
                 : Localization.T("It has no hotkeys set.");
             return what + " " + released;
+        }
+
+        /// <summary>
+        /// The "Turn on …" button on a turned-off feature's cover says what turning it on does — the one control on such a
+        /// tab, and it had no tip (round 51). Run when a cover is made and once the main window's tooltips exist.
+        /// </summary>
+        private void RefreshFeatureCoverTips()
+        {
+            if (_tips == null) { return; }
+            foreach (KeyValuePair<TempoFeature, FeatureOffCover> kv in _featureCovers)
+            {
+                if (kv.Value == null || kv.Value.IsDisposed || kv.Value.Button == null) { continue; }
+                string tip = Localization.F(
+                    "Turn {0} back on: its tab works again, and so do its hotkeys. The same switch is in Settings › Disable features.",
+                    FeatureName(kv.Key));
+                TipStyle.Set(_tips, kv.Value.Button, tip);
+                kv.Value.Button.AccessibleDescription = tip;
+            }
         }
 
         /// <summary>The sidebar row of each turned-off feature's tab says "Off".</summary>

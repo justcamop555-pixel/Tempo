@@ -122,6 +122,9 @@ namespace AutoClicker.UI
                 "Indigo", "Teal", "Tangerine", "Bubblegum", "Carbon", "Honey",
                 "Sapphire", "Olive", "Cyan", "Peach", "Wine", "Magenta");
             _themeCombo.SelectedIndexChanged += OnThemeChanged;
+            // Each theme with a chip of its own colours — its page, accent and second accent — in the list and in the box
+            // (round 65): 38 names, and until now the only way to see one was to pick it.
+            if (_themeCombo is FlatComboBox themeFlat) { themeFlat.ItemSwatch = ThemeSwatch; }
             appearance.Controls.Add(_themeCombo);
 
             // Follow the OS light/dark mode. When on, the manual theme picker is
@@ -653,8 +656,8 @@ namespace AutoClicker.UI
             var notifyTestBtn = UiFactory.Button("Test pop-up", 16, 112, 110, 28);
             notifyTestBtn.Click += (s, e) =>
             {
-                _notifications?.Notify("Tempo", "Notifications are working",
-                    "Click me to open Tempo — mirrored cards open the app that sent them.",
+                _notifications?.Notify("Tempo", Localization.T("Notifications are working"),
+                    Localization.T("Click me to open Tempo — mirrored cards open the app that sent them."),
                     UI.ToastKind.Success, TempoNotifyIcon(), TempoHeroImage(), ShowFromTrayAndActivate);
             };
             notify.Controls.Add(notifyTestBtn);
@@ -666,10 +669,15 @@ namespace AutoClicker.UI
                 // "Do not disturb" toggle at the top of this page. Under Do not disturb,
                 // Windows stops bannering but STILL hands notifications to Tempo's
                 // mirror — so only Tempo's cards appear. Tempo never flips this itself.
+                // Windows 10 (and 11 before 22H2) has no "Do not disturb": its "Focus assist" (Alarms only) does the same,
+                // on a page of its own (round 47 — a tester on Windows 10 saw both pop-ups at once).
                 try
                 {
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                    { FileName = "ms-settings:notifications", UseShellExecute = true });
+                    {
+                        FileName = Utils.WindowsVersion.HasDoNotDisturb ? "ms-settings:notifications" : "ms-settings:quiethours",
+                        UseShellExecute = true
+                    });
                 }
                 catch (Exception ex) { Utils.Logger.Swallow("OpenNotifySettings", ex); }
             };
@@ -1548,7 +1556,7 @@ namespace AutoClicker.UI
                     // Put whatever the page changed into effect, as the WinForms
                     // handlers would have.
                     try { ReassertTopMost(); } catch { }
-                    try { Opacity = (double)Clamp(_settings.WindowOpacity, 50, 100) / 100.0; } catch { }
+                    SetWindowOpacity((double)Clamp(_settings.WindowOpacity, 50, 100) / 100.0);
                     try { Utils.AnimatedLogo.SetEnabled(_settings.AnimateCustomLogo); } catch { }
                 });
                 page.Controls.Add(host);
@@ -2054,7 +2062,8 @@ namespace AutoClicker.UI
             if (_notifyMissedLabel == null) { return; }
             try
             {
-                int missed = Utils.NotificationHistory.MissedCount();
+                // Not looked at yet (round 50): it counted every missed one ever, and never went out once read.
+                int missed = Utils.NotificationHistory.UnreadMissedCount();
                 _notifyMissedLabel.Text = missed == 0
                     ? ""
                     : Utils.Localization.F("{0} you didn't see", missed);
@@ -2077,6 +2086,32 @@ namespace AutoClicker.UI
                 _mutedAppsLabel.ForeColor = _theme.TextMuted;
             }
             catch (Exception ex) { Utils.Logger.Swallow("RefreshMutedAppsLabel", ex); }
+        }
+
+        /// <summary>The theme picker's chips (ThemeSwatch), made once — and again when the HDR correction changes them.</summary>
+        private Color[][] _themeSwatches;
+        private bool _themeSwatchesHdr;
+
+        /// <summary>Choice <paramref name="index"/> of the theme picker (a ThemeKind, in order): its page, accent and second accent.</summary>
+        private Color[] ThemeSwatch(int index)
+        {
+            try
+            {
+                var kinds = (ThemeKind[])Enum.GetValues(typeof(ThemeKind));
+                if (_themeSwatches == null || _themeSwatches.Length != kinds.Length || _themeSwatchesHdr != Theme.CompensateForHdr)
+                {
+                    var made = new Color[kinds.Length][];
+                    for (int i = 0; i < kinds.Length; i++)
+                    {
+                        Theme t = Theme.ForKind(kinds[i]);
+                        made[i] = new[] { t.Background, t.Accent, t.Accent2 };
+                    }
+                    _themeSwatches = made;
+                    _themeSwatchesHdr = Theme.CompensateForHdr;
+                }
+                return index >= 0 && index < _themeSwatches.Length ? _themeSwatches[index] : null;
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("ThemeSwatch", ex); return null; }
         }
 
         private void OnThemeChanged(object sender, EventArgs e)
@@ -2181,7 +2216,12 @@ namespace AutoClicker.UI
         {
             int v = _opacitySlider.Value;
             _opacityValueLabel.Text = v + "%";
-            try { Opacity = v / 100.0; } catch { }
+            // Crossing between solid and see-through makes the window a layered one (or a plain one again), and Windows
+            // may throw its painted picture away. StartFadeIn repaints everything for that; the slider does now as well,
+            // only when the state flips (the alpha of a window already see-through changes without a repaint). A safeguard:
+            // filmed on the screen (round 66), the window came back whole by itself — the user's "point with square" was
+            // the slider's own glow, cut flat by its edges (SmoothTrackBar.OnPaint).
+            SetWindowOpacity(v / 100.0);
             // Kept as it is set, like the window's other settings in this card: it waited for Save Settings, or a
             // clean exit, so a crash or an End task put the window back to the old opacity. Written when the
             // dragging stops (a save per step of a drag would be a write per pixel).
@@ -2197,6 +2237,14 @@ namespace AutoClicker.UI
         }
 
         private System.Windows.Forms.Timer _opacitySaveTimer;
+
+        /// <summary>The window's opacity, painted again whole when it flips between solid and see-through (see OnOpacityChanged).</summary>
+        private void SetWindowOpacity(double value)
+        {
+            bool wasSeeThrough = Opacity < 0.999;
+            try { Opacity = value; } catch { }
+            if ((Opacity < 0.999) != wasSeeThrough && Visible) { PaintEverythingNow(true); }
+        }
 
         /// <summary>
         /// "Remember window position & size", kept at once. Turned on, it records where the window is now — it
@@ -2249,7 +2297,7 @@ namespace AutoClicker.UI
                 _settings.WindowHeight = -1;
                 SaveSettingsQuietly();
                 // In the status line: a dialog to dismiss for something the user can see happen was one click too many.
-                _statusState.Text = Localization.T("Window position reset.");
+                ShowStatusNote(Localization.T("Window position reset."));
             }
             catch (Exception ex) { Utils.Logger.Swallow("OnResetWindowPosition", ex); }
         }
@@ -2895,8 +2943,8 @@ namespace AutoClicker.UI
                 if (bytes > 0)
                 {
                     size = bytes >= 1024L * 1024 * 1024
-                        ? (bytes / (1024.0 * 1024 * 1024)).ToString("0.0") + " GB"
-                        : (bytes / (1024.0 * 1024)).ToString("0") + " MB";
+                        ? (bytes / (1024.0 * 1024 * 1024)).ToString("0.0", Localization.NumberCulture) + " GB"
+                        : (bytes / (1024.0 * 1024)).ToString("0", Localization.NumberCulture) + " MB";
                 }
                 _captionModelStatus.Text = "\u2713 " + Localization.T(model.Label) + " " + Localization.T("is installed and ready") +
                     (size.Length > 0 ? " \u00b7 " + size + " " + Localization.T("on disk") : "") +
@@ -3170,7 +3218,9 @@ namespace AutoClicker.UI
                 // When it's running, the honest next step: Windows still banners its own
                 // pop-up unless Do not disturb is on (button on the left).
                 _notifyStatusLabel.Text = ok
-                    ? Localization.T("● On — turn on Do Not Disturb to hide Windows' own pop-ups")
+                    ? Localization.T(Utils.WindowsVersion.HasDoNotDisturb
+                        ? "● On — turn on Do Not Disturb to hide Windows' own pop-ups"
+                        : "● On — turn on Focus assist (Alarms only) to hide Windows' own pop-ups")
                     : Localization.F("▲ Mirror: {0}", s);
                 _notifyStatusLabel.ForeColor = ok ? _theme.SuccessText : _theme.WarningText;
 
@@ -3602,7 +3652,7 @@ namespace AutoClicker.UI
         /// <summary>"2.4 MB", "310 KB": a file size, the way Explorer says it.</summary>
         private static string SizeText(long bytes)
         {
-            if (bytes >= 1024 * 1024) { return (bytes / 1048576.0).ToString("0.0") + " MB"; }
+            if (bytes >= 1024 * 1024) { return (bytes / 1048576.0).ToString("0.0", Localization.NumberCulture) + " MB"; }
             return Math.Max(1, (bytes + 1023) / 1024) + " KB";
         }
 
@@ -4247,7 +4297,7 @@ namespace AutoClicker.UI
             // running badge and caption bar kept their look, the second cursor stayed up, and a
             // running caption session kept its old engine.
             Utils.Logger.Enabled = _settings.WriteLogFile;
-            try { Opacity = Math.Max(50, Math.Min(100, _settings.WindowOpacity)) / 100.0; } catch { }
+            SetWindowOpacity(Math.Max(50, Math.Min(100, _settings.WindowOpacity)) / 100.0);
             ApplyNotificationSettings();
             ApplyClipboardImageWatcher();
             RefreshNotifyStatus();
@@ -4258,7 +4308,11 @@ namespace AutoClicker.UI
             if (before != null)
             {
                 ApplyChangedCaptionEngine(before);
-                SyncRobloxWatching();   // an imported "notices" switch starts or stops the background watch
+                SyncRobloxWatching();   // an imported "notices" or guard switch starts or stops the background watch
+                // Round 58: the engine took imported anti-AFK settings above, but its switch and interval box on the page kept
+                // the old ones (AccountSettingsDiffer leaves them out, so nothing re-read them) until the list was shown again.
+                SyncAntiAfkControls();
+                if (GuardWanted) { StartClientGuard(adoptAll: true); }   // …and an imported guard looks for its clients at once
                 RefreshRobloxFocus();   // …and an imported "smoother play" eases clients or puts them back
                 if (AccountSettingsDiffer(before, _settings))
                 {
@@ -5723,7 +5777,8 @@ namespace AutoClicker.UI
                 }
                 Keys code = keyData & Keys.KeyCode;
                 if ((keyData & Keys.Control) == Keys.Control
-                    && (code == Keys.Tab || (code >= Keys.D1 && code <= Keys.D9) || (code >= Keys.NumPad1 && code <= Keys.NumPad9)))
+                    && (code == Keys.Tab || code == Keys.PageDown || code == Keys.PageUp
+                        || (code >= Keys.D1 && code <= Keys.D9) || (code >= Keys.NumPad1 && code <= Keys.NumPad9)))
                 {
                     return true;
                 }
@@ -5790,10 +5845,14 @@ namespace AutoClicker.UI
                     }
                 }
 
-                if (key == Keys.Tab)
+                // Ctrl+PageDown / Ctrl+PageUp too, the other pair of tab keys Windows knows (round 59). The tab control
+                // answered them itself — from any control on a page — and stopped on a tab kept in its own window: the main
+                // window then showed only that tab's "it's in its own window" card, with the row lit as if it were open
+                // there. Handled here they cycle as Ctrl+Tab does, from anywhere in the window.
+                if (key == Keys.Tab || key == Keys.PageDown || key == Keys.PageUp)
                 {
                     int count = _tabs.TabPages.Count;
-                    bool back = (keyData & Keys.Shift) == Keys.Shift;
+                    bool back = key == Keys.PageUp || (key == Keys.Tab && (keyData & Keys.Shift) == Keys.Shift);
                     int next = ((_tabs.SelectedIndex + (back ? -1 : 1)) % count + count) % count;
                     // Cycling SKIPS a tab kept in its own window rather than stopping on its card,
                     // and gives up rather than spins if every tab is out.

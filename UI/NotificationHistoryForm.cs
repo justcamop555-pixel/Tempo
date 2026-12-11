@@ -81,8 +81,10 @@ namespace AutoClicker.UI
             _list.Columns.Add(Localization.T("Message"), 380);
             _list.Columns.Add(Localization.T("Status"), 68);
             // The body is often longer than the column; a tooltip beats truncation and
-            // costs nothing, and the same trick the layout fitter uses for captions.
-            _list.ShowItemToolTips = true;
+            // costs nothing, and the same trick the layout fitter uses for captions. Shown by
+            // TipStyle in the theme, whichever window is active (the list view's own row tip
+            // came up only once the window had been clicked, and in Windows' bright look).
+            TipStyle.ItemTips(_list);
             _list.SelectedIndexChanged += (s, e) => ShowPreview();
             Controls.Add(_list);
 
@@ -186,6 +188,8 @@ namespace AutoClicker.UI
         {
             base.OnShown(e);
             ApplyNativeTheme();
+            // The first Reload ran before the window could be seen: what it showed counts as read now (round 50).
+            NotificationHistory.MarkRead();
         }
 
         private void ApplyNativeTheme()
@@ -294,6 +298,9 @@ namespace AutoClicker.UI
                             row.SubItems.Add(Localization.T("missed"));
                             // The one thing worth colour in this list.
                             row.ForeColor = _theme.WarningText;
+                            // New since the history was last open (round 50): bold for as long as this window is.
+                            if (!e.Read) { _newSinceLastLook.Add(e); }
+                            if (_newSinceLastLook.Contains(e)) { row.Font = BoldListFont(); }
                             row.ToolTipText = string.IsNullOrEmpty(e.Reason)
                                 ? message
                                 : Localization.T("Held back:") + " " + e.Reason + "\n" + message;
@@ -317,23 +324,53 @@ namespace AutoClicker.UI
 
                 _list.Items.AddRange(rows.ToArray());
                 if (selectRow != null) { selectRow.Selected = true; }
-                _list.EndUpdate();
 
                 // Only when the reader had actually scrolled, and only when entries were ADDED —
-                // after a clear or a trim there is no old place to go back to.
+                // after a clear or a trim there is no old place to go back to. And BEFORE painting resumes
+                // (round 56): set after EndUpdate, the list showed its top for a moment, with Tempo's scroll
+                // bar thumb at the top, then jumped back to the reader — at every notification that arrived
+                // while the window was open (scratchpad/debugbars, the same refill: the thumb painted at the
+                // top first; set while frozen, the reader's row stays the top one and nothing else shows).
                 if (oldTop > 0 && items.Count >= oldCount && _list.Items.Count > 0)
                 {
                     int newTop = Math.Min(_list.Items.Count - 1, oldTop + (items.Count - oldCount));
                     try { _list.TopItem = _list.Items[newTop]; } catch { }
                 }
+                _list.EndUpdate();
 
                 _summary.Text = items.Count == 0
                     ? Localization.T("Nothing recorded yet.")
                     : Localization.F("{0} recorded · {1} you didn't see", total, missed);
                 _summary.ForeColor = missed > 0 ? _theme.WarningText : _theme.TextMuted;
                 ShowPreview();   // the selected row's count can have grown
+
+                // Seen now (round 50): the tray's "N missed" and the Settings page's count go out — they never did, short
+                // of "Clear history". Only while the window can be seen; marking raises Changed only when something was
+                // unread, so this reload doesn't call itself back.
+                if (Visible && WindowState != FormWindowState.Minimized) { NotificationHistory.MarkRead(); }
             }
             catch (Exception ex) { Logger.Swallow("NotificationHistoryForm.Reload", ex); }
+        }
+
+        /// <summary>Missed notifications that were unread when this window showed them: bold while it is open.</summary>
+        private readonly HashSet<NotificationHistory.Entry> _newSinceLastLook = new HashSet<NotificationHistory.Entry>();
+        private Font _boldListFont;
+
+        private Font BoldListFont()
+        {
+            if (_boldListFont == null || _boldListFont.Size != _list.Font.Size)
+            {
+                _boldListFont?.Dispose();
+                _boldListFont = new Font(_list.Font, FontStyle.Bold);
+            }
+            return _boldListFont;
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            try { _boldListFont?.Dispose(); } catch { }
+            _boldListFont = null;
         }
 
         /// <summary>The selected notification, whole, in the preview under the list.</summary>

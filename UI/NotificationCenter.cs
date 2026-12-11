@@ -107,14 +107,175 @@ namespace AutoClicker.UI
         /// </summary>
         private readonly Action<string> _muteApp;
 
+        // ── Quiet spells (round 50): Windows locked, or a full-screen app in front ─────────────────────────────
+        //
+        // A card raised while Windows was locked went up on a desktop nobody could see, counted down and went — recorded
+        // as SHOWN. The AFK player this app is for locks the PC (Win+L) and comes back to nothing: "Roblox crashed for X…"
+        // came and went at 3 a.m. Now, while Windows is locked, cards on screen stand still and new ones are kept in the
+        // history as missed; and a card already up when a full-screen app comes to the front goes, as one raised then
+        // would never have come up (they are topmost: one waiting to be dismissed sat over the game). Either way, once the
+        // screen is the user's again, ONE card says what was missed, and a click opens the history.
+        private readonly Func<bool> _locked;
+        private readonly Action _openHistory;
+        private readonly Func<Image> _ownIcon;
+        private readonly List<string> _missedTitles = new List<string>();
+        private int _missedInSpell;
+        private bool _spellLocked;
+        private Timer _watch;
+        /// <summary>How often the centre looks again while cards are up or something was missed.</summary>
+        private const int WatchMs = 2000;
+        /// <summary>How many missed messages the summary names.</summary>
+        private const int SummaryNames = 3;
+
+        /// <summary>Cards cleared because a full-screen app came up over them, and summaries shown (for Live debug).</summary>
+        public int ClearedForFullscreen { get; private set; }
+        public int SummariesShown { get; private set; }
+
+        /// <summary>Test seam: where the cards go (a harness puts them off every screen). Tempo itself never sets it.</summary>
+        internal static Func<Rectangle> WorkAreaForTest;
+
         public NotificationCenter(Form owner, Func<Theme> theme, Func<int> corner, Func<int> durationMs,
-                                  Action<string> muteApp = null)
+                                  Action<string> muteApp = null, Func<bool> locked = null, Action openHistory = null,
+                                  Func<Image> ownIcon = null)
         {
             _owner = owner;
             _theme = theme ?? (() => Theme.ForKind(Models.ThemeKind.Dark));
             _corner = corner ?? (() => 0);
             _durationMs = durationMs ?? (() => 5000);
             _muteApp = muteApp;
+            _locked = locked;
+            _openHistory = openHistory;
+            _ownIcon = ownIcon;
+        }
+
+        /// <summary>Windows is locked now (nobody can see a card).</summary>
+        private bool Locked()
+        {
+            Func<bool> f = _locked;
+            if (f == null) { return false; }
+            try { return f(); } catch { return false; }
+        }
+
+        /// <summary>One message missed in the current quiet spell, for the summary after it.</summary>
+        private void NoteMissed(string appName, string title, bool locked)
+        {
+            _missedInSpell++;
+            if (locked) { _spellLocked = true; }
+            string app = (appName ?? "").Trim(), what = (title ?? "").Trim();
+            if (what.Length == 0) { what = app; }
+            else if (app.Length > 0 && !string.Equals(app, "Tempo", StringComparison.Ordinal)) { what = app + ": " + what; }
+            if (what.Length > 0 && _missedTitles.Count < 20 && !_missedTitles.Contains(what)) { _missedTitles.Add(what); }
+            StartWatch();
+        }
+
+        private void StartWatch()
+        {
+            if (_disposed) { return; }
+            if (_watch == null)
+            {
+                _watch = new Timer { Interval = WatchMs };
+                _watch.Tick += (s, e) => OnWatch();
+            }
+            if (!_watch.Enabled) { _watch.Start(); }
+        }
+
+        /// <summary>
+        /// Every couple of seconds while cards are up or something was missed: a full-screen app come to the front clears
+        /// the cards; Windows locked sends what was waiting to the history; the screen the user's again, the summary.
+        /// </summary>
+        private void OnWatch()
+        {
+            if (_disposed) { _watch?.Stop(); return; }
+            try
+            {
+                if (Locked())
+                {
+                    // Waiting cards would only arrive stale after the unlock: missed now, and in the summary.
+                    if (_queue.Count > 0)
+                    {
+                        SuppressedCount += _queue.Count;
+                        LastSuppressedReason = LockedReason;
+                        foreach (Pending p in _queue) { DropPending(p, LockedReason); NoteMissed(p.App, p.Title, true); }
+                        _queue.Clear();
+                    }
+                    return;   // the cards on screen stand still (PausedWhen)
+                }
+                if (Utils.GamePresence.ShouldHoldNotifications(out string holdReason))
+                {
+                    ClearForFullscreen(holdReason);
+                    return;
+                }
+                if (_missedInSpell > 0) { ShowSummary(); }
+                if (_active.Count == 0 && _missedInSpell == 0) { _watch.Stop(); }
+            }
+            catch (Exception ex) { Utils.Logger.Swallow("NotificationCenter.OnWatch", ex); }
+        }
+
+        /// <summary>The history's word for a card held back while Windows was locked.</summary>
+        private const string LockedReason = "Windows was locked";
+
+        /// <summary>
+        /// A full-screen app came to the front with cards up: they go, as a card raised now would never come up. One that
+        /// waited to be dismissed (a reminder, a call) is in the history as missed, and in the summary; waiting ones too.
+        /// One the pointer is on stays — someone is reading it.
+        /// </summary>
+        private void ClearForFullscreen(string reason)
+        {
+            foreach (Pending p in _queue) { DropPending(p, reason); NoteMissed(p.App, p.Title, false); }
+            SuppressedCount += _queue.Count;
+            _queue.Clear();
+            foreach (NotificationToastForm card in _active.ToArray())
+            {
+                if (card.IsDisposed || card.IsHovered || card.Leaving) { continue; }
+                if (card.StaysUntilDismissed)
+                {
+                    Utils.NotificationHistory.Add(card.AppName, card.TitleText, card.BodyText, card.KindOf.ToString(),
+                        Utils.NotificationHistory.Outcome.Missed, reason + " before it was read", null, card.ExtrasOf);
+                    NoteMissed(card.AppName, card.TitleText, false);
+                }
+                ClearedForFullscreen++;
+                Utils.Logger.Info("[Notify] card cleared (" + reason + "): " + (card.AppName ?? "?") + ": " + (card.TitleText ?? "").Trim());
+                try { card.BeginDismiss(); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// The screen is the user's again: one card for everything the quiet spell kept from them, named (the first few),
+        /// and a click opens the history, where each one is whole.
+        /// </summary>
+        private void ShowSummary()
+        {
+            int n = _missedInSpell;
+            bool locked = _spellLocked;
+            var names = new List<string>(_missedTitles);
+            _missedInSpell = 0;
+            _spellLocked = false;
+            _missedTitles.Clear();
+            if (n <= 0) { return; }
+            string title = locked
+                ? (n == 1 ? Utils.Localization.T("While Windows was locked: 1 notification")
+                          : Utils.Localization.F("While Windows was locked: {0} notifications", n))
+                : (n == 1 ? Utils.Localization.T("While a full-screen app was in front: 1 notification")
+                          : Utils.Localization.F("While a full-screen app was in front: {0} notifications", n));
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < names.Count && i < SummaryNames; i++)
+            {
+                if (sb.Length > 0) { sb.Append(" · "); }
+                sb.Append(names[i]);
+            }
+            if (names.Count > SummaryNames) { sb.Append(" …"); }
+            if (_openHistory != null)
+            {
+                if (sb.Length > 0) { sb.Append('\n'); }
+                sb.Append(Utils.Localization.T(n == 1 ? "Click to read it in the notification history."
+                                                      : "Click to read them in the notification history."));
+            }
+            Image icon = null;
+            try { icon = _ownIcon?.Invoke(); } catch { }
+            SummariesShown++;
+            Utils.Logger.Info("[Notify] " + n + " notification(s) missed while " + (locked ? "Windows was locked" : "a full-screen app was in front")
+                              + " — one card says so now.");
+            ShowOrQueue("Tempo", title, sb.ToString(), ToastKind.Info, icon, null, _openHistory);
         }
 
         /// <summary>
@@ -197,6 +358,21 @@ namespace AutoClicker.UI
         {
             if (_disposed) { Release(icon, hero, logo); return null; }
 
+            // Windows locked (round 50): a card now goes up where nobody can see it, and is gone before anyone could. Kept in
+            // the history as missed, and named in the one card that follows the unlock (OnWatch).
+            if (Locked())
+            {
+                SuppressedCount++;
+                LastSuppressedReason = LockedReason;
+                Utils.Logger.Info("[Notify] card held back (Windows is locked) — kept for after the unlock: "
+                                  + (string.IsNullOrWhiteSpace(appName) ? "?" : appName.Trim()) + ": " + (title ?? "").Trim());
+                Utils.NotificationHistory.Add(appName, title, body, kind.ToString(),
+                    Utils.NotificationHistory.Outcome.Missed, LockedReason, null, extras, hero);
+                NoteMissed(appName, title, true);
+                Release(icon, hero, logo);
+                return null;
+            }
+
             // Don't put a card on screen while Windows says not to.
             //
             // These cards are Tempo's own topmost windows, so none of Windows' own
@@ -228,6 +404,8 @@ namespace AutoClicker.UI
                 // path the history exists for.
                 Utils.NotificationHistory.Add(appName, title, body, kind.ToString(),
                     Utils.NotificationHistory.Outcome.Missed, holdReason, null, extras, hero);
+                // …and named in the one card that follows once the full-screen app is gone (round 50, OnWatch).
+                NoteMissed(appName, title, false);
                 Release(icon, hero, logo);
                 return null;
             }
@@ -360,6 +538,9 @@ namespace AutoClicker.UI
             var card = new NotificationToastForm(_theme(), appName, title, body, kind,
                                                  _corner(), ms, icon, hero, onActivate, extras, logo);
             card.StaysUntilDismissed = keep;
+            // Its time stands still while Windows is locked, and the watch looks for a full-screen app over it (round 50).
+            card.PausedWhen = _locked;
+            StartWatch();
             card.HeightChanged += OnCardHeightChanged;
             card.DismissAllRequested = DismissAll;
             card.CardsOnScreen = () => _active.Count + _queue.Count;
@@ -397,6 +578,7 @@ namespace AutoClicker.UI
         /// </summary>
         private Rectangle TargetWorkArea()
         {
+            if (WorkAreaForTest != null) { return WorkAreaForTest(); }
             try
             {
                 if (_owner != null && !_owner.IsDisposed && _owner.IsHandleCreated)
@@ -476,7 +658,7 @@ namespace AutoClicker.UI
             {
                 SuppressedCount += _queue.Count;
                 LastSuppressedReason = holdReason;
-                for (int i = 0; i < _queue.Count; i++) { DropPending(_queue[i], holdReason); }
+                for (int i = 0; i < _queue.Count; i++) { DropPending(_queue[i], holdReason); NoteMissed(_queue[i].App, _queue[i].Title, false); }
                 _queue.Clear();
                 return;
             }
@@ -601,6 +783,8 @@ namespace AutoClicker.UI
         public void Dispose()
         {
             _disposed = true;
+            try { _watch?.Stop(); _watch?.Dispose(); } catch { }
+            _watch = null;
             foreach (var c in _active.ToArray())
             {
                 try { c.Dismissed -= OnCardDismissed; c.HeightChanged -= OnCardHeightChanged; c.Close(); c.Dispose(); } catch { }
