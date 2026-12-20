@@ -255,6 +255,10 @@ namespace AutoClicker
             // The clocks for the start-up timing: read here, first, so they start when Main began.
             _ = MainEnteredUtc;
             _startClock.Restart();
+            // Round 71: "Write a log file to disk" turned off is honoured from the first line. It used to be read only when
+            // the window was built, so every start still wrote its start-up lines (version, OS, monitors, memory) into a
+            // new autoclicker.log — after the user had turned the file off for privacy and let Tempo delete the old one.
+            if (Persistence.SettingsManager.PeekWriteLogFile() == false) { Logger.Enabled = false; }
             // Tempo's native speech-engine libraries (Whisper) now live in the tidy
             // runtimes\<rid>\native subfolder instead of loose next to the exe. Whisper.net
             // already searches that standard layout; this also adds it to the OS DLL search

@@ -444,6 +444,9 @@ namespace AutoClicker.UI
                 foreach (var card in _profileCards)
                 {
                     TipStyle.Set(_tips, card, null);   // the tooltip lets go of it too
+                    // Its noted place goes with it (NoteProfileGrid notes every card's).
+                    _autoFitBaseLeft.Remove(card);
+                    _autoFitBaseTop.Remove(card);
                     card.Parent?.Controls.Remove(card);
                     card.Dispose();
                 }
@@ -533,10 +536,40 @@ namespace AutoClicker.UI
             UpdateProfileRecycleButton();
         }
 
-        /// <summary>Positions the cards into as many columns as the width allows.</summary>
+        /// <summary>
+        /// Positions the cards into as many columns as the width allows, centred with the rest of the page.
+        ///
+        /// Round 70 (r67check animstress): the cards were placed by this alone and the search row and buttons above them by the
+        /// page's centring (CenterPageContent), which no longer counted them. As the window opened the two happened to agree; after
+        /// any resize — maximise and back, a wider window — the row stood in the middle of the page and the cards at its left edge,
+        /// the row 33 px right of them at Tempo's own size and some 370 px on a maximised 1080p window. Now the cards' places are
+        /// noted for the centring like everything else on a page (<see cref="NoteProfileGrid"/>), and the centring places them all.
+        /// </summary>
         private void LayoutProfileGrid()
         {
             if (_profilesPage == null) { return; }
+            // The page the cards are on: the tab, or its window's page (MainForm.TabWindows.cs).
+            TabPage host = PageHost(_profilesPage);
+            if (host == null || host.IsDisposed) { return; }
+            NoteProfileGrid(host);
+            if (!_centeringBusy)
+            {
+                _lastCenteredWidth.Remove(host);
+                CenterPageContent(host);
+            }
+            // Where the centring could not run (minimised, inside a pass of its own, nothing else on the page noted yet): with the
+            // row above, wherever it stands now. After a pass that ran, this changes nothing.
+            PlaceProfileCardsWithRow(host);
+        }
+
+        /// <summary>
+        /// The cards' places on <paramref name="page"/> at its width now, unscrolled and before any centring — noted for
+        /// CenterPageContent. Returns the right edge of the block the whole library would fill (as many columns as fit, or as
+        /// cards there are): the page is centred on that, so a search hiding cards never moves it. 0 when it is another page.
+        /// </summary>
+        private int NoteProfileGrid(Control page)
+        {
+            if (_profilesPage == null || page == null || !ReferenceEquals(page, PageHost(_profilesPage))) { return 0; }
 
             // Every number here is a 100% one, multiplied by the scale the window has applied:
             // this runs again on every rebuild and resize, long after the window scaled, and at
@@ -550,40 +583,48 @@ namespace AutoClicker.UI
 
             // Use the page's client width, less the left margin and a right margin
             // wide enough that the vertical scrollbar never sits on top of a card.
-            // The page the cards are on: the tab, or its window's page (MainForm.TabWindows.cs).
-            TabPage host = PageHost(_profilesPage);
-            int available = host.ClientSize.Width - (gridLeft * 2) - (int)Math.Round(8 * k);
+            int available = page.ClientSize.Width - (gridLeft * 2) - (int)Math.Round(8 * k);
             if (available < cardWidth) { available = cardWidth; }
 
             int step = cardWidth + gap;
             int columns = Math.Max(1, (available + gap) / step);
 
-            // Child coordinates on an AutoScroll page are relative to the SCROLLED
-            // origin, so a relayout while scrolled down would otherwise plant every
-            // card one viewport too low. AutoScrollPosition is zero or negative.
-            Point origin = host.AutoScrollPosition;
-
             for (int i = 0; i < _profileCards.Count; i++)
             {
-                int col = i % columns;
-                int rowIndex = i / columns;
-                _profileCards[i].Left = origin.X + gridLeft + (col * step);
-                _profileCards[i].Top = origin.Y + gridTop + (rowIndex * (cardHeight + gap));
-                // Placed by the grid only. The cards there when the window loaded were noted by the page
-                // centring as well, and the two took turns: those cards sat 20 px from where every card
-                // made since (never noted) sits, depending on which pass ran last.
-                _autoFitBaseLeft.Remove(_profileCards[i]);
-                _autoFitBaseTop.Remove(_profileCards[i]);
+                _autoFitBaseLeft[_profileCards[i]] = gridLeft + (i % columns) * step;
+                _autoFitBaseTop[_profileCards[i]] = gridTop + (i / columns) * (cardHeight + gap);
             }
-
             if (_profileEmptyLabel != null)
             {
-                _profileEmptyLabel.Left = origin.X + gridLeft;
-                _profileEmptyLabel.Top = origin.Y + gridTop + (int)Math.Round(12 * k);
-                // Placed with the grid, like the cards, and never by the page's centring as well: the two
-                // took turns, so where it showed depended on which ran last after a resize (20 px apart).
-                _autoFitBaseLeft.Remove(_profileEmptyLabel);
-                _autoFitBaseTop.Remove(_profileEmptyLabel);
+                _autoFitBaseLeft[_profileEmptyLabel] = gridLeft;
+                _autoFitBaseTop[_profileEmptyLabel] = gridTop + (int)Math.Round(12 * k);
+            }
+
+            int library = Math.Max(1, Math.Max(_profiles != null ? _profiles.Count : 0, _profileCards.Count));
+            return gridLeft + Math.Min(columns, library) * step - gap;
+        }
+
+        /// <summary>The cards (and the empty-search line) moved as far as the row above them stands from its own noted place.</summary>
+        private void PlaceProfileCardsWithRow(TabPage host)
+        {
+            int dx = 0, dy = 0;
+            if (_profileNewButton != null && _profileNewButton.Parent == host
+                && _autoFitBaseLeft.TryGetValue(_profileNewButton, out int bl) && _autoFitBaseTop.TryGetValue(_profileNewButton, out int bt))
+            {
+                // Child places are relative to the SCROLLED origin (AutoScrollPosition is zero or negative).
+                Point origin = host.AutoScrollPosition;
+                dx = _profileNewButton.Left - origin.X - bl;
+                dy = _profileNewButton.Top - origin.Y - bt;
+            }
+            Point at = host.AutoScrollPosition;
+            var placed = new System.Collections.Generic.List<Control>(_profileCards);
+            if (_profileEmptyLabel != null) { placed.Add(_profileEmptyLabel); }
+            foreach (Control c in placed)
+            {
+                if (c == null || c.IsDisposed || c.Parent != host) { continue; }
+                if (!_autoFitBaseLeft.TryGetValue(c, out int left) || !_autoFitBaseTop.TryGetValue(c, out int top)) { continue; }
+                var want = new Point(at.X + left + dx, at.Y + top + dy);
+                if (c.Location != want) { c.Location = want; }
             }
         }
 
@@ -1094,6 +1135,15 @@ namespace AutoClicker.UI
                 profile.AppSettings.ApplyTo(_settings);
                 LoadSettingsIntoUi();
                 ApplyThemeFaded();   // a profile's own look arrives as a cross-fade of the whole window
+                // Round 71: the window itself follows too. LoadSettingsIntoUi runs with events suppressed, so the boxes
+                // showed the profile's "Always on top" and opacity while the window kept the old ones until a restart
+                // (or stayed on top over a game with every control saying it was off); the running badge and the tray
+                // menu's ticks lagged the same way. ApplyReplacedSettings does the same steps for an import.
+                ReassertTopMost();
+                SetWindowOpacity(Math.Max(50, Math.Min(100, _settings.WindowOpacity)) / 100.0);
+                ShowClickingIndicator(_engine != null && _engine.IsRunning);
+                if (!_settings.ShowClickingIndicator) { HideMacroIndicator(); }
+                UpdateTrayMenuDetails();
                 // The appearance carries the caption bar's look (text size, font, colour, opacity, panel)
                 // and whether there is a bar at all. Only the Settings page followed: the caption bar and
                 // the history window on screen kept the old look until settings were next saved, and a

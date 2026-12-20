@@ -170,7 +170,11 @@ namespace AutoClicker.UI
         /// </summary>
         public bool NavRow { get; set; }
 
-        /// <summary>Paints what is behind a <see cref="NavRow"/> (the rail's own backdrop). Null: BackColor.</summary>
+        /// <summary>
+        /// Paints what is behind a <see cref="NavRow"/> (the rail's own backdrop), or behind any button whose host paints something
+        /// other than its BackColor there (round 71: a tab window's strip, a feature cover's card). Null: BackColor, or the page's
+        /// wallpaper slice, up the parents.
+        /// </summary>
         public Action<Graphics, Control> BackdropPainter { get; set; }
 
         /// <summary>
@@ -806,6 +810,10 @@ namespace AutoClicker.UI
         {
             try
             {
+                // Round 71: a host that paints something of its own behind its buttons says so — a tab window's title strip
+                // paints the wallpaper, a turned-off feature's cover its card — and neither is its BackColor, which put flat
+                // notches of the wrong colour in every corner.
+                if (BackdropPainter != null) { BackdropPainter(g, this); return; }
                 for (Control p = Parent; p != null; p = p.Parent)
                 {
                     if (p is BackdropTabPage page) { page.PaintBackdropSlice(g, this); return; }

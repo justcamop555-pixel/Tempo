@@ -23,7 +23,9 @@ namespace AutoClicker.Utils
     ///     handler never saw — a fail-fast goes straight to Windows;
     ///   • the graphics driver reset by Windows, or the driver's own errors, just before (System log: "Display" 4101,
     ///     nvlddmkm, amdkmdag, igfx);
-    ///   • Windows' own low-memory warning (Resource-Exhaustion-Detector 2004).
+    ///   • Windows' own low-memory warning (Resource-Exhaustion-Detector 2004);
+    ///   • (round 70) the log of Roblox's crash handler, which says whether it caught a crash at all — whatever the exit code,
+    ///     and also while the client is still there (<see cref="ReadHandlerLog"/>).
     ///
     /// Read only, best-effort and off the UI thread: what can't be read leaves less to say. Nothing is sent anywhere, and no
     /// path is kept — a module is named by its file name alone, since a folder can carry the user's name.
@@ -105,6 +107,9 @@ namespace AutoClicker.Utils
             public string GraphicsVendor;
             /// <summary>Windows warned that the PC was low on memory shortly before.</summary>
             public bool LowMemoryWarned;
+            /// <summary>Roblox's own log said the graphics card was lost under it just before ("D3D11 FATAL ERROR: Device
+            /// removed with reason 0x887a0006 …"): that code, 0 when it said nothing (round 70; RobloxGameWatcher reads it).</summary>
+            public uint GraphicsLostCode;
             /// <summary>What was looked at and what came of it, in English, for the log.</summary>
             public string LogText = "";
 
@@ -326,6 +331,167 @@ namespace AutoClicker.Utils
                 return;
             }
             said.Add("crash report(s) for other processes only");
+        }
+
+        /// <summary>
+        /// Whether the program's crash handler wrote a report of process <paramref name="pid"/> around its end at
+        /// <paramref name="exitUtc"/> — a crash, whatever the exit code says (round 70). Only a report that names this very
+        /// process counts. Quick: the folder is empty but after a crash. Never throws.
+        /// </summary>
+        public static bool HasCrashReport(string dir, int pid, DateTime startUtc, DateTime exitUtc)
+        {
+            try
+            {
+                if (pid <= 0 || string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { return false; }
+                foreach (string path in Directory.EnumerateFiles(dir, "*.dmp", SearchOption.AllDirectories))
+                {
+                    DateTime w = File.GetLastWriteTimeUtc(path);
+                    if (w < exitUtc.AddSeconds(-90) || w > exitUtc.AddSeconds(60) || w < startUtc.AddSeconds(-5)) { continue; }
+                    if (ReadMinidump(path, out _, out _, out _, out int dumpPid) && dumpPid == pid) { return true; }
+                }
+            }
+            catch (Exception ex) { Logger.Swallow("CrashClues.HasCrashReport", ex); }
+            return false;
+        }
+
+        // ── Roblox's crash handler's own log (round 70) ────────────────────────────────────────────────────────
+        //
+        // Beside every client Roblox starts a crash handler (RobloxCrashHandler.exe), and it keeps a small log of its own in
+        // the same folder: "<version>_<time>_Player_<hex>_CrashHandler_last.log". It writes down the command line it was started
+        // with, and that names its client's log ("--attachment=attachment_<the client's log>=…"), so the two pair exactly: 44 of
+        // 44 on this PC (2026-12-16, client 0.749–0.751).
+        //
+        // While its client runs, the log holds its start-up lines and nothing else. When the client ends without a crash it adds
+        // two — "Windows Client CrashHandler session UniqueId is: …" and "Will not add to session state" — whatever the exit
+        // code: the clients Roblox's installer ended with exit 1 (2026-12-09) say just that. When it deals with a crash it also
+        // says what it gathers and counts; those phrases are the ones in RobloxCrashHandler.exe 0.751 itself. No real crash has
+        // been seen on this PC, so each is looked for on its own, and any one is enough.
+        //
+        // So this tells a crash from a close, an End task or another program ending Roblox, where the exit code can't. It does not
+        // say that the client is GONE: Roblox writes a report for a hang, too (the same exe's "HangDetectionReport"), and a client
+        // that only hung for a moment plays on.
+
+        /// <summary>What a client's crash handler has written down.</summary>
+        public enum HandlerVerdict
+        {
+            /// <summary>No log of it, or it couldn't be read.</summary>
+            Unknown,
+            /// <summary>Its start-up lines only: its client runs, and nothing was caught.</summary>
+            Quiet,
+            /// <summary>It dealt with a crash, or wrote a report of a hang.</summary>
+            Caught,
+            /// <summary>Its client has ended, and it caught nothing.</summary>
+            NoCrash
+        }
+
+        private const string HandlerTag = "[FLog::CrashpadHandlerLog]";
+
+        /// <summary>What the handler says only while it deals with a crash: gathering what the report carries, counting the crash.</summary>
+        private static readonly string[] HandlerCaughtWords =
+        {
+            "User callback gets ", "Add attribute: ", "RobloxCrashCounter reports ", "RobloxEphemeralCounter report",
+            "No attributes to send", "Add session tracking field: ", "send session tracking report"
+        };
+
+        /// <summary>The most read of a handler's log: a quiet one is 3 KB, a crash's carries its attributes.</summary>
+        private const int HandlerLogMax = 512 * 1024;
+
+        private static readonly System.Text.RegularExpressions.Regex HandlerLogTime =
+            new System.Text.RegularExpressions.Regex(@"_(\d{8}T\d{6}Z)_Player_[0-9A-Fa-f]+_(?:CrashHandler_)?last\.log$",
+                                                     System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The log of the crash handler of the client that writes <paramref name="clientLogName"/> (a file name) in
+        /// <paramref name="dir"/>: the one whose command line names that log. Null while there is none. The handler starts with
+        /// its client, within a second on this PC; a minute is allowed. Never throws.
+        /// </summary>
+        public static string FindHandlerLog(string dir, string clientLogName)
+        {
+            try
+            {
+                DateTime? opened = LogNameTime(clientLogName);
+                if (opened == null || string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { return null; }
+                string wanted = "attachment_" + clientLogName;
+                foreach (string path in Directory.EnumerateFiles(dir, "*_CrashHandler_last.log"))
+                {
+                    DateTime? at = LogNameTime(Path.GetFileName(path));
+                    if (at == null || at.Value < opened.Value.AddSeconds(-5) || at.Value > opened.Value.AddSeconds(60)) { continue; }
+                    if (ReadText(path, 16 * 1024).IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0) { return path; }
+                }
+            }
+            catch (Exception ex) { Logger.Swallow("CrashClues.FindHandlerLog", ex); }
+            return null;
+        }
+
+        /// <summary>The time in a Roblox log's name (when it was opened), client's or crash handler's; null without one.</summary>
+        private static DateTime? LogNameTime(string fileName)
+        {
+            System.Text.RegularExpressions.Match m = string.IsNullOrEmpty(fileName) ? null : HandlerLogTime.Match(fileName);
+            return m != null && m.Success
+                   && DateTime.TryParseExact(m.Groups[1].Value, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture,
+                                             DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime t)
+                ? t
+                : (DateTime?)null;
+        }
+
+        /// <summary>What a crash handler's log says. <paramref name="reason"/>: Roblox's own word for the crash when it gives one
+        /// ("RbxCrashReason"), for Tempo's log. <paramref name="caughtLines"/>: how many lines are about a crash — more than at the
+        /// last look means it caught something since. Never throws.</summary>
+        public static HandlerVerdict ReadHandlerLog(string path, out string reason, out int caughtLines)
+        {
+            reason = null;
+            caughtLines = 0;
+            try { return JudgeHandlerText(ReadText(path, HandlerLogMax), out reason, out caughtLines); }
+            catch (IOException) { return HandlerVerdict.Unknown; }   // gone, or busy for a moment
+            catch (Exception ex)
+            {
+                Logger.Swallow("CrashClues.ReadHandlerLog", ex);
+                return HandlerVerdict.Unknown;
+            }
+        }
+
+        /// <summary>The words alone (see <see cref="ReadHandlerLog"/>).</summary>
+        internal static HandlerVerdict JudgeHandlerText(string text, out string reason, out int caughtLines)
+        {
+            reason = null;
+            caughtLines = 0;
+            bool any = false, ended = false;
+            foreach (string line in (text ?? "").Split('\n'))
+            {
+                // Its own lines only: the command line it writes down runs on over lines without the tag.
+                int tag = line.IndexOf(HandlerTag, StringComparison.Ordinal);
+                if (tag < 0) { continue; }
+                any = true;
+                foreach (string w in HandlerCaughtWords)
+                {
+                    if (line.IndexOf(w, tag, StringComparison.Ordinal) >= 0) { caughtLines++; break; }
+                }
+                if (line.IndexOf("Will not add to session state", tag, StringComparison.Ordinal) >= 0) { ended = true; }
+                int why = reason != null ? -1 : line.IndexOf("RbxCrashReason", tag, StringComparison.Ordinal);
+                if (why >= 0)
+                {
+                    string said = line.Substring(why + "RbxCrashReason".Length).Trim(' ', '\t', '\r', '=', ':', ',', '"', '\'');
+                    if (said.Length > 0) { reason = said.Length > 80 ? said.Substring(0, 80) : said; }
+                }
+            }
+            return caughtLines > 0 ? HandlerVerdict.Caught : ended ? HandlerVerdict.NoCrash : any ? HandlerVerdict.Quiet : HandlerVerdict.Unknown;
+        }
+
+        /// <summary>The start of a file another program may be writing, as text.</summary>
+        private static string ReadText(string path, int most)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var bytes = new byte[(int)Math.Min(most, Math.Max(0, fs.Length))];
+                int got = 0;
+                while (got < bytes.Length)
+                {
+                    int n = fs.Read(bytes, got, bytes.Length - got);
+                    if (n <= 0) { break; }
+                    got += n;
+                }
+                return System.Text.Encoding.UTF8.GetString(bytes, 0, got);
+            }
         }
 
         /// <summary>

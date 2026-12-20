@@ -84,6 +84,7 @@ namespace AutoClicker.UI
         // again once the window exists, after WinForms has scaled the page, so it is never scaled twice.
         protected override void OnFontChanged(EventArgs e)
         {
+            DropFonts();
             base.OnFontChanged(e);
             ItemHeight = RowHeightForDpi();
         }
@@ -107,6 +108,16 @@ namespace AutoClicker.UI
         private const int WM_ERASEBKGND = 0x0014;
         private const int WM_VSCROLL = 0x0115;
         private const int WM_MOUSEWHEEL = 0x020A;
+
+        /// <summary>
+        /// At its first or last row (or with every macro in view) a turn of the wheel goes on to the Macros page, instead of
+        /// being kept by a list that cannot move (round 67: the wheel scan's dead spot over "Saved macros").
+        /// </summary>
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (WheelBubble.HandOnAtEnd(this, e)) { return; }
+            base.OnMouseWheel(e);
+        }
 
         protected override void WndProc(ref Message m)
         {
@@ -256,13 +267,55 @@ namespace AutoClicker.UI
             SetHover(-1);
         }
 
+        // Made once (round 69). Every row made its two fonts and three string formats and threw them away, at every paint — and
+        // the list is painted whole at each step of its scroll bar (ScrollSkin scrolls a list box with its painting held, to keep
+        // clear of Windows' smooth-scroll stall). Made again when the list's font changes.
+        private Font _nameFont, _metaFont;
+        private Font NameFont => _nameFont ??= new Font(Font.FontFamily, NamePt, FontStyle.Bold);
+        private Font MetaFont => _metaFont ??= new Font(Font.FontFamily, MetaPt, FontStyle.Regular);
+        private static readonly StringFormat NoWrapCut = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        private static readonly StringFormat NoWrapCutRight = new StringFormat
+        {
+            Alignment = StringAlignment.Far,
+            FormatFlags = StringFormatFlags.NoWrap,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+
+        private void DropFonts()
+        {
+            _nameFont?.Dispose();
+            _nameFont = null;
+            _metaFont?.Dispose();
+            _metaFont = null;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { DropFonts(); }
+            base.Dispose(disposing);
+        }
+
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
-            Theme th = _theme;
-            if (th == null || e.Index < 0 || e.Index >= Items.Count) { return; }
+            if (_theme == null || e.Index < 0 || e.Index >= Items.Count) { return; }
+            // Drawn into a picture and copied onto the list in one go (round 69). GDI+ anti-aliasing and ClearType drawn straight
+            // onto the window read its pixels back at every edge and every glyph: a repaint of the whole list — which every step
+            // of its scroll bar is — took about 14 ms (r67check barcost). See PaintBuffer.
+            IntPtr hdc = IntPtr.Zero;
+            try { hdc = e.Graphics.GetHdc(); } catch { hdc = IntPtr.Zero; }
+            if (hdc == IntPtr.Zero)
+            {
+                DrawRow(e.Graphics, e);
+                return;
+            }
+            try { PaintBuffer.PaintAt(hdc, e.Bounds, g => DrawRow(g, e)); }
+            finally { e.Graphics.ReleaseHdc(hdc); }
+        }
 
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+        /// <summary>One row, in the list's own coordinates (e.Bounds), on <paramref name="g"/>.</summary>
+        private void DrawRow(Graphics g, DrawItemEventArgs e)
+        {
+            Theme th = _theme;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
             var macro = Items[e.Index] as Macro;
@@ -271,10 +324,15 @@ namespace AutoClicker.UI
 
             // Background. Rounded and inset, like the sidebar's nav buttons — the stock
             // full-bleed blue bar is the single most out-of-place thing on this page.
+            // The fill before smoothing is on: smoothed, its first row and column cover by half only, and since the rows are drawn in
+            // the buffer the combo boxes and the spinners use too (round 69), pieces of those showed there — short coloured
+            // lines along the top of every row (round 70, r67check leaks).
+            g.SmoothingMode = SmoothingMode.None;
             using (var back = new SolidBrush(th.Surface))
             {
                 g.FillRectangle(back, e.Bounds);
             }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var row = new Rectangle(e.Bounds.X + Px(3), e.Bounds.Y + Px(2),
                                     e.Bounds.Width - Px(6), e.Bounds.Height - Px(4));
@@ -338,7 +396,7 @@ namespace AutoClicker.UI
 
             // ── Line 1: the name, plus a star for favourites ──────────────────
             string name = string.IsNullOrEmpty(macro.Name) ? "(unnamed)" : macro.Name;
-            using (var nameFont = new Font(Font.FontFamily, NamePt, FontStyle.Bold))
+            Font nameFont = NameFont;
             using (var nameBrush = new SolidBrush(nameInk))
             {
                 // Measured on the Graphics that draws it, so the band always holds the line it draws.
@@ -367,9 +425,7 @@ namespace AutoClicker.UI
                     }
                     textLeft += Px(15);
                 }
-                g.DrawString(name, nameFont, nameBrush,
-                    new RectangleF(textLeft, nameTop, textRight - textLeft, nameH),
-                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
+                g.DrawString(name, nameFont, nameBrush, new RectangleF(textLeft, nameTop, textRight - textLeft, nameH), NoWrapCut);
             }
 
             // ── Line 2: the detail, demoted ───────────────────────────────────
@@ -393,7 +449,7 @@ namespace AutoClicker.UI
             meta += " • " + (everPlayed
                 ? Utils.Localization.F("{0}× played", macro.TimesPlayed)
                 : Utils.Localization.T("never played"));
-            using (var metaFont = new Font(Font.FontFamily, MetaPt, FontStyle.Regular))
+            Font metaFont = MetaFont;
             using (var metaBrush = new SolidBrush(metaInk))
             {
                 int metaH = (int)Math.Ceiling(metaFont.GetHeight(g));
@@ -416,21 +472,14 @@ namespace AutoClicker.UI
                     : textRight - textLeft;
 
                 g.DrawString(meta, metaFont, metaBrush,
-                    new RectangleF(textLeft, metaTop, Math.Max(Px(20), metaWidth), metaH),
-                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
+                    new RectangleF(textLeft, metaTop, Math.Max(Px(20), metaWidth), metaH), NoWrapCut);
 
                 // Recency, right-aligned: the fastest way to spot the one you actually use
                 // among a pile of auto-named recordings.
                 if (ago.Length > 0)
                 {
-                    var fmt = new StringFormat
-                    {
-                        Alignment = StringAlignment.Far,
-                        FormatFlags = StringFormatFlags.NoWrap,
-                        Trimming = StringTrimming.EllipsisCharacter
-                    };
                     g.DrawString(ago, metaFont, metaBrush,
-                        new RectangleF(textRight - agoWidth, metaTop, agoWidth, metaH), fmt);
+                        new RectangleF(textRight - agoWidth, metaTop, agoWidth, metaH), NoWrapCutRight);
                 }
             }
         }

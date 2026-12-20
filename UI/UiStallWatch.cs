@@ -139,6 +139,100 @@ namespace AutoClicker.UI
         private static int _hitchLines;
         private static readonly Dictionary<string, long> WorstLoggedBy = new Dictionary<string, long>(StringComparer.Ordinal);
 
+        // ── Round 67: the PC's sleep is not a hold ───────────────────────────────────────────────────────────────────────────
+        //
+        // The user's log, 2026-12-11: "[perf] the window was held 55332 ms (55.3 s) — a timer tick", "… 39420 ms … BeginInvoke",
+        // "… 34596 ms", "… 1538 ms", and a "[stall] the window did not respond for 2.0 s" — every one of them written a few
+        // milliseconds before "[Power] the PC woke up". A ping posted as the PC went to sleep is answered after it wakes, and the
+        // clock this watch reads went on through the sleep; one posted just after the wake waits behind everything the window
+        // catches up on then (the time changed, the screens came back). Nobody sat in front of either: the screen was off and
+        // Windows locked. Each was counted as a hitch, went to the log, and stood in Live debug's Health for ten minutes as
+        // "The window was held 55 s". Now a hold that the PC's sleep or its wake falls in — or that ends as it wakes — is set
+        // aside: counted apart, written to Live debug only.
+
+        /// <summary>When the PC last said it is going to sleep, and when it last woke (Clock ms), from the power events; long.MinValue: never.</summary>
+        private static long _suspendAtMs = long.MinValue, _resumeAtMs = long.MinValue;
+        private static int _sleepHolds;
+        private static long _sleepHoldWorstMs;
+
+        /// <summary>
+        /// The PC is going to sleep (<paramref name="resume"/> false) or woke up (true). Any thread: MainForm's power handler calls it.
+        /// </summary>
+        internal static void NotePower(bool resume)
+        {
+            if (resume) { Interlocked.Exchange(ref _resumeAtMs, Clock.ElapsedMilliseconds); }
+            else { Interlocked.Exchange(ref _suspendAtMs, Clock.ElapsedMilliseconds); }
+        }
+
+        /// <summary>Holds set aside this session because the PC's sleep or wake fell in them (Live debug).</summary>
+        internal static int SleepHoldCount { get { lock (Gate) { return _sleepHolds; } } }
+
+        /// <summary>
+        /// Whether the PC's sleep or its wake falls in a hold from <paramref name="began"/> to <paramref name="ended"/>. Going to sleep:
+        /// said within the 30 s before the hold began, or during it (on this PC the window stopped up to 8 s BEFORE the notice and
+        /// 1.2 s after it). Waking: during the hold, within the 2 s before it (the window catching up on the wake's own messages),
+        /// or just after it ended (the wake's notice comes on another thread, 9 to 70 ms after the window answered). A hold that
+        /// starts later than that after a wake is a hold like any other: someone may be sitting in front of it by then.
+        /// </summary>
+        private static bool AroundSleep(long began, long ended)
+        {
+            long slept = Interlocked.Read(ref _suspendAtMs), woke = Interlocked.Read(ref _resumeAtMs);
+            // A sleep that was over — woken from — before this hold began is not this hold's: a quick sleep and a real hold soon
+            // after the unlock would otherwise fall in the 30 s.
+            bool wokenBefore = woke != long.MinValue && woke > slept && woke < began - 2000;
+            bool sleepIn = slept != long.MinValue && slept >= began - 30000 && slept <= ended && !wokenBefore;
+            bool wakeIn = woke != long.MinValue && woke >= began - 2000 && woke <= ended + 3000;
+            return sleepIn || wakeIn;
+        }
+
+        /// <summary>
+        /// <see cref="AroundSleep"/>, asked again a little later for a hold of a second or more: the wake's notice comes from another
+        /// thread, and on this PC it came 0 to 71 ms AFTER the window answered — the hold was always noticed first. Up to a second
+        /// is waited for it (fourteen times the slowest seen). Only the long ones wait (every one the sleep made here was 1.5 s or
+        /// more): the watch takes no new readings meanwhile, and the hold is counted that much later (at the time it ended).
+        /// </summary>
+        private static bool AroundSleepSettled(long began, long ended, long earliest = long.MaxValue)
+        {
+            if (AroundSleep(began, ended)) { return true; }
+            // Round 71: long enough to wait for the wake's notice, counted from the EARLIEST the hold can have begun (the
+            // window's last answer): a hold no message names is timed from the ping, which goes out part-way through it, and a
+            // 1.2 s hold the wake ended read as under a second and was counted.
+            if (ended - Math.Min(began, earliest) < 1000) { return false; }
+            for (int waited = 0; waited < 1000; waited += 100)
+            {
+                Thread.Sleep(100);
+                if (AroundSleep(began, ended)) { return true; }
+            }
+            return false;
+        }
+
+        private static void NoteSleepHold(long ms, string why = "as the PC went to sleep or woke up")
+        {
+            lock (Gate)
+            {
+                _sleepHolds++;
+                if (ms > _sleepHoldWorstMs) { _sleepHoldWorstMs = ms; }
+            }
+            Logger.Debug("[perf] the window was held " + ms + " ms " + why + " — not counted (nobody was in front of it).");
+        }
+
+        /// <summary>When Windows last said it is ending the session (Clock ms); long.MinValue: never (round 71).</summary>
+        private static long _sessionEndAtMs = long.MinValue;
+
+        /// <summary>
+        /// Windows is ending the session — a shutdown, a restart, a sign-out (round 71). Any thread. A hold around it is the close's
+        /// own work, run from Windows' SENT message, which the message filter never sees: it was named after the last timer tick
+        /// the window had taken, and timed from it ("held 320 ms — a timer tick" as the PC shut down).
+        /// </summary>
+        internal static void NoteSessionEnding() => Interlocked.Exchange(ref _sessionEndAtMs, Clock.ElapsedMilliseconds);
+
+        /// <summary>The session's end was said within the 30 s before a hold began, during it, or just after it.</summary>
+        private static bool AroundSessionEnd(long began, long ended)
+        {
+            long at = Interlocked.Read(ref _sessionEndAtMs);
+            return at != long.MinValue && at >= began - 30000 && at <= ended + 3000;
+        }
+
         /// <summary>Hitches this session (answers later than <see cref="HitchMs"/>), for Live debug's health check.</summary>
         internal static int HitchCount { get { lock (Gate) { return _hitches; } } }
 
@@ -190,6 +284,11 @@ namespace AutoClicker.UI
                     sb.Append(" · worst ").Append(_worst.Ms).Append(" ms at ").Append(_worst.AtLocal.ToString("HH:mm:ss"))
                       .Append(" — ").Append(_worst.What);
                 }
+                if (_sleepHolds > 0)
+                {
+                    sb.Append(" · ").Append(_sleepHolds).Append(" hold(s) as the PC slept or woke not counted (the longest ")
+                      .Append((_sleepHoldWorstMs / 1000.0).ToString("0.0")).Append(" s)");
+                }
                 if (Recent.Count > 0)
                 {
                     var lines = new System.Text.StringBuilder();
@@ -218,6 +317,10 @@ namespace AutoClicker.UI
                 // say where it is, so a stall inside one can be named.
                 HookHealth.WatchThread(Environment.CurrentManagedThreadId);
                 Application.AddMessageFilter(new InputNoter());
+                // Round 71: a message is over once the window has nothing left to take: it is no hold's cause after that. The
+                // filter only sees a message begin, so a timer tick that had long finished named — and timed — the next hold,
+                // one from a SENT message the filter never sees (Windows ending the session, a hook, another program's).
+                Application.Idle += (s, e) => Volatile.Write(ref _curMsg, 0);
                 _thread = new Thread(Loop) { IsBackground = true, Name = "UiStallWatch", Priority = ThreadPriority.BelowNormal };
                 _thread.Start();
             }
@@ -259,11 +362,17 @@ namespace AutoClicker.UI
                     // the post only went out part-way through the hold (a 600 ms one read as 344 ms in a test), but the job or
                     // the message it is in says when it began.
                     string doing = WhatNow(sent, prevAnswer, out long began);
+                    // The earliest the hold can have begun: the window's last answer (as WhatNow's floor).
+                    long earliest = Math.Min(sent, Math.Max(prevAnswer, sent - 2 * CheckEveryMs));
                     if (Answered.WaitOne(StallMs - HitchMs))
                     {
                         long answered = Interlocked.Read(ref _answeredAtMs);
+                        // Round 71: nor Windows ending the session.
+                        if (AroundSessionEnd(began, answered)) { NoteSleepHold(answered - began, "as Windows ended the session"); continue; }
+                        // Round 67: the PC going to sleep or waking up is no hold anyone sat through.
+                        if (AroundSleepSettled(began, answered, earliest)) { NoteSleepHold(answered - began); continue; }
                         if (shown) { NoteLatency(answered - sent); }
-                        NoteHitch(answered - began, doing, stalled: false);
+                        NoteHitch(answered - began, doing, stalled: false, endedAgoMs: Clock.ElapsedMilliseconds - answered);
                         continue;
                     }
 
@@ -296,9 +405,16 @@ namespace AutoClicker.UI
                     // Minutes on end with nothing said while it lasted is a PC that slept or a debugger, not something
                     // anyone sat through.
                     if (ms > 10 * 60 * 1000 && said == 0) { continue; }
+                    // Round 71: nor one Windows ending the session fell in.
+                    if (AroundSessionEnd(began, began + ms)) { NoteSleepHold(ms, "as Windows ended the session"); continue; }
+                    // Round 67: nor a stall the PC's sleep or wake fell in (the user's "did not respond for 2.0 s" at 17:38:40
+                    // was written in the very millisecond the PC woke).
+                    if (AroundSleepSettled(began, began + ms, earliest)) { NoteSleepHold(ms); continue; }
                     Logger.Warn("[stall] the window did not respond for " + (ms / 1000.0).ToString("0.0") + " s" + after
                                 + (doing != null ? " (busy with " + doing + ")" : "") + ".");
-                    NoteHitch(ms, doing, stalled: true);
+                    // Round 71: one seen live (said while it lasted) counts however long it was: past 10 min it was written as a WARN
+                    // but left out of Health and Responsiveness, which then said no stall at all.
+                    NoteHitch(ms, doing, stalled: true, endedAgoMs: Clock.ElapsedMilliseconds - (began + ms), seenLive: said > 0);
                 }
                 catch (ObjectDisposedException) { return; }
                 catch (InvalidOperationException) { /* the window is being made or closed */ }
@@ -334,7 +450,8 @@ namespace AutoClicker.UI
                 }
                 int msg = Volatile.Read(ref _curMsg);
                 long msgAt = Interlocked.Read(ref _curMsgAtMs);
-                bool msgFresh = msg != 0 && msgAt >= sent - 2000;
+                // Round 71: and taken after the window last answered — one taken before that was handled by then.
+                bool msgFresh = msg != 0 && msgAt >= sent - 2000 && msgAt > prevAnswer;
                 if (msgFresh) { began = Math.Min(sent, Math.Max(floor, msgAt)); }
                 string context = null;
                 try { context = Context?.Invoke(); } catch { }
@@ -405,10 +522,11 @@ namespace AutoClicker.UI
             }
         }
 
-        private static void NoteHitch(long ms, string what, bool stalled)
+        private static void NoteHitch(long ms, string what, bool stalled, long endedAgoMs = 0, bool seenLive = false)
         {
-            // A PC that slept with the post on the way, or a debugger: not something anyone sat through.
-            if (ms < HitchMs || ms > 10 * 60 * 1000) { return; }
+            // A PC that slept with the post on the way, or a debugger: not something anyone sat through — unless it was seen
+            // live, said while it lasted (round 71).
+            if (ms < HitchMs || (ms > 10 * 60 * 1000 && !seenLive)) { return; }
             what = what ?? "something Tempo doesn't name";
             bool log;
             lock (Gate)
@@ -417,7 +535,8 @@ namespace AutoClicker.UI
                 if (ms >= 250) { _hitches250++; }
                 if (ms >= 500) { _hitches500++; }
                 if (stalled) { _stalls++; }
-                var h = new Hitch { AtLocal = DateTime.Now, Ms = ms, What = what };
+                // When it ended, not when it was written down: a long one is counted after a look for the PC's wake (round 67).
+                var h = new Hitch { AtLocal = DateTime.Now.AddMilliseconds(-Math.Max(0, endedAgoMs)), Ms = ms, What = what };
                 Recent.Enqueue(h);
                 while (Recent.Count > 40) { Recent.Dequeue(); }
                 if (_worst == null || ms > _worst.Ms) { _worst = h; }

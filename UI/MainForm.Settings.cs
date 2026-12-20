@@ -25,6 +25,7 @@ namespace AutoClicker.UI
         private CheckBox _guardShortcutsCheck;
         private CheckBox _recordHistoryCheck;
         private CheckBox _rememberWindowCheck;
+        private CheckBox _wheelAutoScrollCheck;   // round 67: "Press the mouse wheel to autoscroll" (UI/WheelAutoScroll.cs)
         private CheckBox _rememberTabCheck;
         private CheckBox _integrityCheck;
         private Label _integrityStatusLabel;
@@ -339,7 +340,25 @@ namespace AutoClicker.UI
             var startup = UiFactory.Group(Localization.T("Startup & tray"), 12, 192, 696, 142, CardIcon.Play);
 
             _launchStartupCheck = UiFactory.Check("Launch Tempo when I sign in to Windows", 16, 30);
-            _launchStartupCheck.CheckedChanged += (s, e) => SyncOpenAtSignInEnabled();
+            _launchStartupCheck.CheckedChanged += (s, e) =>
+            {
+                SyncOpenAtSignInEnabled();
+                // Round 71: applied and kept the moment it is ticked, like "Open the window at sign-in" under it. Only
+                // Save applied it, so the sign-out flush stored it ON with no Windows entry behind it (the next sign-in
+                // did not start Tempo), or OFF with the entry still there (one more start with Windows).
+                if (_suppressSettingsEvents || _settings == null) { return; }
+                if (_settings.LaunchAtStartup == _launchStartupCheck.Checked) { return; }
+                _settings.LaunchAtStartup = _launchStartupCheck.Checked;
+                bool startupOk = StartupManager.SetEnabled(_settings.LaunchAtStartup);
+                if (_settings.LaunchAtStartup && !startupOk)
+                {
+                    ShowWarning(
+                        "Tempo couldn't add itself to Windows startup — the registry write was " +
+                        "blocked (this can happen on locked-down or work PCs). Startup launch is " +
+                        "not active. You can try again, or add Tempo to startup manually.");
+                }
+                try { SettingsManager.Save(_settings); } catch (Exception ex) { Logger.Swallow("LaunchAtStartup.save", ex); }
+            };
             startup.Controls.Add(_launchStartupCheck);
 
             // Whether that sign-in launch opens the window or stays in the tray. It always stayed
@@ -358,6 +377,7 @@ namespace AutoClicker.UI
             startup.Controls.Add(_openAtSignInCheck);
 
             _hideWhenClickingCheck = UiFactory.Check("Hide window to tray when clicking starts", 16, 86);
+            ApplyAtOnce(_hideWhenClickingCheck, on => _settings.HideWhenClicking = on);
             startup.Controls.Add(_hideWhenClickingCheck);
 
             // Reopen where you left off. Matters most after an unattended run: Windows
@@ -393,10 +413,17 @@ namespace AutoClicker.UI
             // a double-clicked Tempo to the tray (MainForm.StartsInTray).
             _startMinimizedCheck = UiFactory.Check("Start minimised to tray", 360, 86);
             _startMinimizedCheck.Visible = false;
+            ApplyAtOnce(_minimizeToTrayCheck, on => _settings.MinimizeToTrayOnClose = on);
             startup.Controls.Add(_minimizeToTrayCheck);
 
             // Safety: a forgotten Tempo in the tray shouldn't react to hotkeys.
             _traySleepCheck = UiFactory.Check("Sleep in tray (pause hotkeys && cursor trail)", 360, 86);
+            ApplyAtOnce(_traySleepCheck, on =>
+            {
+                _settings.TraySleepEnabled = on;
+                UpdateTraySleepState();   // turned off while asleep: awake again at once
+                RefreshTraySleepNotice();
+            });
             startup.Controls.Add(_traySleepCheck);
 
             // "Remember window position & size" is in the Window card — see the note in Appearance above.
@@ -428,6 +455,8 @@ namespace AutoClicker.UI
             };
             _safetyEscapeCheck = UiFactory.Check("Allow Escape key as emergency stop", 16, 30);
             _confirmExitCheck = UiFactory.Check("Confirm before exit while running", 360, 30);
+            ApplyAtOnce(_safetyEscapeCheck, on => _settings.SafetyStopOnEscape = on);
+            ApplyAtOnce(_confirmExitCheck, on => _settings.ConfirmBeforeExitWhileRunning = on);
             behaviour.Controls.Add(_safetyEscapeCheck);
             behaviour.Controls.Add(_confirmExitCheck);
 
@@ -454,6 +483,7 @@ namespace AutoClicker.UI
             behaviour.Controls.Add(overlayCustomizeBtn);
 
             _minimizeRecordingCheck = UiFactory.Check("Minimise window during macro record && playback", 16, 122);
+            ApplyAtOnce(_minimizeRecordingCheck, on => _settings.MinimizeWhileRecording = on);
             behaviour.Controls.Add(_minimizeRecordingCheck);
 
             // Sits directly under the minimise option because the two are related: both keep
@@ -521,6 +551,14 @@ namespace AutoClicker.UI
             updates.Controls.Add(_checkRobloxUpdatesCheck);
 
             _recordHistoryCheck = UiFactory.Check("Record session history and statistics", 16, 58);
+            // Round 71: applies the moment it is ticked, like the log switch beside it — the next run was recorded in full
+            // (history row, lifetime totals, profile time) until Save was pressed.
+            _recordHistoryCheck.CheckedChanged += (s, e) =>
+            {
+                if (_suppressSettingsEvents || _settings == null) { return; }
+                _settings.RecordSessionHistory = _recordHistoryCheck.Checked;
+                PersistNotificationSettings();   // shared "save settings now" helper
+            };
             updates.Controls.Add(_recordHistoryCheck);
 
             _writeLogCheck = UiFactory.Check("Write a log file to disk", 360, 58);
@@ -551,6 +589,16 @@ namespace AutoClicker.UI
                 if (_suppressSettingsEvents) { return; }
                 _settings.IntegrityCheckEnabled = _integrityCheck.Checked;
                 SettingsManager.Save(_settings);
+                // Round 71: turned on after a start with it off, nothing had been checked (that start's verdict is
+                // "Unverified: turned off in Settings"), and the line said "Could not be checked right now." as if a check
+                // had failed. Turning it on checks now, as Check now does.
+                if (_settings.IntegrityCheckEnabled &&
+                    (Utils.IntegrityCheck.Verdict == Utils.IntegrityVerdict.Unverified ||
+                     Utils.IntegrityCheck.Verdict == Utils.IntegrityVerdict.Unknown))
+                {
+                    RecheckIntegrity(null);
+                    return;
+                }
                 RefreshIntegrityStatus();
             };
             updates.Controls.Add(_integrityCheck);
@@ -1262,13 +1310,21 @@ namespace AutoClicker.UI
             _rememberWindowCheck.CheckedChanged += OnRememberWindowToggled;
             windowGroup.Controls.Add(_rememberWindowCheck);
 
-            // ── Row 3: where a tab can go ───────────────────────────────────────
+            // ── Row 3: the wheel's press (round 67) ─────────────────────────────
+            // Press the mouse wheel on anything that scrolls and move the pointer: the page scrolls by itself, as in a browser
+            // (UI/WheelAutoScroll.cs). On by default; kept at once, like the rest of this card.
+            _wheelAutoScrollCheck = UiFactory.Check("Press the mouse wheel to autoscroll", 16, 98);
+            _wheelAutoScrollCheck.AutoSize = true;
+            _wheelAutoScrollCheck.CheckedChanged += OnWheelAutoScrollToggled;
+            windowGroup.Controls.Add(_wheelAutoScrollCheck);
+
+            // ── Row 4: where a tab can go ───────────────────────────────────────
             // "Roblox Accounts: as a tab / in its own window" lived here. Every tab can now go into a
             // window of its own from its row's right-click menu in the sidebar (MainForm.TabWindows.cs),
             // so the one-tab setting went, and this line says where its job moved to.
             var tabWindowHint = UiFactory.Caption(
                 Localization.T("To keep a tab in a window of its own — beside your game, open while Tempo is minimised — right-click it in the sidebar."),
-                16, 100);
+                16, 132);
             tabWindowHint.ForeColor = _theme.TextMuted;
             tabWindowHint.AutoSize = false;
             tabWindowHint.Width = 664;
@@ -1928,6 +1984,7 @@ namespace AutoClicker.UI
                 // Its copies on the Clicker and Macros tabs and in the tray.
                 SyncGuardShortcutControls();
                 _rememberWindowCheck.Checked = _settings.RememberWindowPosition;
+                if (_wheelAutoScrollCheck != null) { _wheelAutoScrollCheck.Checked = _settings.WheelAutoScroll; }
                 _rememberTabCheck.Checked = _settings.RememberLastTab;
                 SyncTabPlacements();
 
@@ -2266,6 +2323,15 @@ namespace AutoClicker.UI
                 _settings.WindowWidth = -1;
                 _settings.WindowHeight = -1;
             }
+            SaveSettingsQuietly();
+        }
+
+        /// <summary>"Press the mouse wheel to autoscroll" (round 67), kept at once. Turned off mid-scroll, the scroll ends too.</summary>
+        private void OnWheelAutoScrollToggled(object sender, EventArgs e)
+        {
+            if (_suppressSettingsEvents || _settings == null || _wheelAutoScrollCheck == null) { return; }
+            _settings.WheelAutoScroll = _wheelAutoScrollCheck.Checked;
+            if (!_settings.WheelAutoScroll) { WheelAutoScroll.Stop("being turned off in Settings"); }
             SaveSettingsQuietly();
         }
 
@@ -3160,6 +3226,21 @@ namespace AutoClicker.UI
         }
 
         /// <summary>
+        /// Round 71: a switch that applies — and is kept — the moment it is ticked, like the rest of its card. Six waited for Save
+        /// with no word of it: "Minimise to tray instead of closing" ticked, then ✕, still quit Tempo; "Allow Escape key as
+        /// emergency stop" ticked back on did nothing until Save; a window closed by a crash or a reboot never kept them.
+        /// </summary>
+        private void ApplyAtOnce(CheckBox box, Action<bool> apply)
+        {
+            box.CheckedChanged += (s, e) =>
+            {
+                if (_suppressSettingsEvents || _settings == null) { return; }
+                apply(box.Checked);
+                PersistNotificationSettings();   // shared "save settings now" helper
+            };
+        }
+
+        /// <summary>
         /// "Label speakers", "AI face &amp; mouth analysis", "Auto-start" and "Save transcripts to disk" take
         /// effect the moment they are ticked, and are kept at once — as the caption switches beside them
         /// (lyrics, own voice, the bar) already were. They waited for Save Settings: until then the Captions
@@ -3970,6 +4051,7 @@ namespace AutoClicker.UI
                 _settings.GuardWindowsShortcuts = _guardShortcutsCheck.Checked;
             }
             _settings.RememberWindowPosition = _rememberWindowCheck.Checked;
+            if (_wheelAutoScrollCheck != null) { _settings.WheelAutoScroll = _wheelAutoScrollCheck.Checked; }
             _settings.RememberLastTab = _rememberTabCheck.Checked;
             _settings.WindowOpacity = _opacitySlider.Value;
             if (_unlockSpeedCheck != null) _settings.AdvancedUnlockSpeed = _unlockSpeedCheck.Checked;
@@ -5669,6 +5751,7 @@ namespace AutoClicker.UI
                 _settings.GuardWindowsShortcuts = _guardShortcutsCheck.Checked;
             }
             _settings.RememberWindowPosition = _rememberWindowCheck.Checked;
+            if (_wheelAutoScrollCheck != null) { _settings.WheelAutoScroll = _wheelAutoScrollCheck.Checked; }
             _settings.RememberLastTab = _rememberTabCheck.Checked;
             _settings.WindowOpacity = _opacitySlider.Value;
             if (_unlockSpeedCheck != null) _settings.AdvancedUnlockSpeed = _unlockSpeedCheck.Checked;

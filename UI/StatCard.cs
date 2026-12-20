@@ -79,6 +79,18 @@ namespace AutoClicker.UI
             base.OnPaintBackground(e);
         }
 
+        /// <summary>
+        /// A card that only moved over one colour is not painted again (round 69, see ModernPaint.MovedOnly): it is its picture
+        /// wherever it is, and scrolling Statistics moved all of them at every step.
+        /// </summary>
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == ModernPaint.WM_MOVE && ModernPaint.MovedOnly(this, ref m, !SolidBack().IsEmpty, BaseWndProc)) { return; }
+            base.WndProc(ref m);
+        }
+
+        private void BaseWndProc(ref Message m) => base.WndProc(ref m);
+
         public StatCard()
         {
             SetStyle(

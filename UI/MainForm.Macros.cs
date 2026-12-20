@@ -2527,8 +2527,14 @@ namespace AutoClicker.UI
 
             // Track run statistics. Saved once playback is under way (below): the whole library is written for it — 1.1 MB on the
             // user's PC (21 macros) — and every macro started that much later, after its countdown (round 64).
-            macro.TimesPlayed++;
-            macro.LastPlayedUtc = DateTime.UtcNow;
+            // Round 71: only while "Record session history and statistics" is on; with it off Tempo keeps no record of
+            // its use, as the switch says, and the library is not written at all for a play.
+            bool recordPlays = _settings == null || _settings.RecordSessionHistory;
+            if (recordPlays)
+            {
+                macro.TimesPlayed++;
+                macro.LastPlayedUtc = DateTime.UtcNow;
+            }
 
             // Same conflict as recording, from the other direction. Playback drives the
             // keyboard; the movement engine is ALSO driving it, holding W/A/S/D down and
@@ -2579,9 +2585,12 @@ namespace AutoClicker.UI
 
             // The play count and time, written now that the macro plays on its own thread (round 64: they were written before
             // it started — the library's whole file, on this thread — and the macro waited for the disk).
-            var saveClock = System.Diagnostics.Stopwatch.StartNew();
-            _macros.Save();
-            _lastMacroSaveMs = saveClock.Elapsed.TotalMilliseconds;
+            if (recordPlays)
+            {
+                var saveClock = System.Diagnostics.Stopwatch.StartNew();
+                _macros.Save();
+                _lastMacroSaveMs = saveClock.Elapsed.TotalMilliseconds;
+            }
         }
 
         /// <summary>How long the last save of the macro library took (ms; Live debug).</summary>

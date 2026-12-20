@@ -58,6 +58,9 @@ namespace AutoClicker.UI
         // from this (a blit and a fill) instead of rescaling the whole image on every step of a drag.
         private Bitmap _scaled;
         private bool _scaleDirty = true;
+        // The window it was fitted to, and where in it the page was.
+        private Size _scaledForWindow;
+        private Point _scaledAt;
 
         public BackdropTabPage(string text) : base(text)
         {
@@ -78,6 +81,7 @@ namespace AutoClicker.UI
             SetStyle(ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.ResizeRedraw, true);
+            BufferWhileWallpaper();
 
             // Wheel scrolling covers a useful distance per notch — the AutoScroll default
             // small-change is tiny, which made scrolling tall pages feel slow.
@@ -86,6 +90,19 @@ namespace AutoClicker.UI
         }
 
         private bool ShouldShow => _active && _gif != null;
+
+        /// <summary>
+        /// The page paints through a buffer only while a wallpaper shows on it (round 69). The buffer is what keeps the wallpaper
+        /// whole as it is drawn (see above); without one the page's own paint is a single fill of its colour, done as one step
+        /// with or without a buffer. And the buffer cost a picture the size of the whole page, made and let go at every paint
+        /// (WinForms keeps none past 225×96): at every step of a scroll, about 0.7 ms of a 3 ms step — measured with
+        /// r67check barpaints — to fill a strip a few pixels tall.
+        /// </summary>
+        private void BufferWhileWallpaper()
+        {
+            bool want = ShouldShow;
+            if (GetStyle(ControlStyles.OptimizedDoubleBuffer) != want) { SetStyle(ControlStyles.OptimizedDoubleBuffer, want); }
+        }
 
         // ── Scrolling held off (a turned-off feature's cover lies over the page) ──────────────────
 
@@ -175,8 +192,12 @@ namespace AutoClicker.UI
             {
                 BackColor = _base;
             }
+            BufferWhileWallpaper();
             InvalidateComposite();
-            Invalidate();
+            // With everything on it (round 70): what stands on the page draws over what is behind it — a button's rounded rim is
+            // blended with it — and kept the old background's colour round every button, in a tab's own window, until something
+            // repainted them (r67check animstress).
+            Invalidate(true);
         }
 
         /// <summary>
@@ -205,8 +226,9 @@ namespace AutoClicker.UI
             {
                 BackColor = _base;
             }
+            BufferWhileWallpaper();
             InvalidateComposite();
-            Invalidate();
+            Invalidate(true);   // as SetBackdrop: what stands on the page is drawn over it
         }
 
         /// <summary>
@@ -223,6 +245,15 @@ namespace AutoClicker.UI
             _scaleDirty = true;      // a new frame: rescale it
             _composeDirty = true;
             Invalidate();
+            // The buttons standing on the page itself: their rounded rims are blended with the picture behind them, and kept a thin
+            // outline of an older frame (round 70).
+            foreach (Control c in Controls)
+            {
+                if (c is RoundedButton && c.Visible) { c.Invalidate(); }
+                // Round 71: a turned-off feature's cover paints the page's picture behind its card, and is opaque — the page's
+                // own Invalidate never reaches it — so with an animated wallpaper it stood on one frame beside a moving window.
+                else if (c is FeatureOffCover && c.Visible) { c.Invalidate(true); }
+            }
         }
 
         /// <summary>Marks the cached composite stale so the next paint rebuilds it (frame and scrim).</summary>
@@ -249,6 +280,17 @@ namespace AutoClicker.UI
             }
 
             bool sizeChanged = _composed == null || _composed.Width != w || _composed.Height != h;
+            // The picture is fitted to the WINDOW: a window resized while this page keeps its own size (a scroll bar that came or
+            // went with it), or a page in another window now, needs its slice cut again (round 70).
+            Form f = FindForm();
+            Size window = f?.ClientSize ?? Size.Empty;
+            Point off = Point.Empty;
+            if (f != null)
+            {
+                try { off = f.PointToClient(PointToScreen(Point.Empty)); }
+                catch { }
+            }
+            if (window != _scaledForWindow || off != _scaledAt) { _scaleDirty = true; }
             if (!sizeChanged && !_composeDirty && !_scaleDirty)
             {
                 return;
@@ -279,16 +321,11 @@ namespace AutoClicker.UI
                     // Draw this page's ALIGNED slice of the window-spanning image: cover-fit
                     // the image over the whole FORM, then offset into it by the page's own
                     // position, so the slice is continuous with the header/footer/sidebar.
-                    Form f = FindForm();
                     if (f != null)
                     {
-                        Size fc = f.ClientSize;
-                        Rectangle cover = WindowBackdrop.CoverRect(_gif.Size, fc);
+                        Rectangle cover = WindowBackdrop.CoverRect(_gif.Size, window);
                         if (!cover.IsEmpty)
                         {
-                            Point off;
-                            try { off = f.PointToClient(PointToScreen(Point.Empty)); }
-                            catch { off = Point.Empty; }
                             try { ImageAnimator.UpdateFrames(_gif); } catch { }
                             g.InterpolationMode = InterpolationMode.HighQualityBilinear;
                             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -297,6 +334,8 @@ namespace AutoClicker.UI
                     }
                 }
                 _scaleDirty = false;
+                _scaledForWindow = window;
+                _scaledAt = off;
             }
 
             // The scrim over the scaled frame — all a Dim change has to redo.
@@ -353,6 +392,8 @@ namespace AutoClicker.UI
         internal static bool ScrollFixForTest = true;
         /// <summary>For scratchpad/scrollstress: false skips <see cref="WaitForFrameStart"/>.</summary>
         internal static bool FrameWaitForTest = true;
+        /// <summary>For r67check barcost/bardrag (round 69): false takes every step of the page's bar as 1.0.330 did — after a frame, held still.</summary>
+        internal static bool BarStepsUnheldForTest = true;
 
         protected override void WndProc(ref Message m)
         {
@@ -362,15 +403,33 @@ namespace AutoClicker.UI
                 base.WndProc(ref m);
                 return;
             }
+            // The bar's "the press is over" moves nothing: no frame to wait for, no picture to put up (round 69 — every
+            // arrow press and every drag ended with a wait of up to a frame for nothing).
+            if (!wheel && ((int)((long)m.WParam & 0xFFFF)) == SB_ENDSCROLL)
+            {
+                base.WndProc(ref m);
+                return;
+            }
 
+            // The wheel's steps wait for the frame and are held still, as since 2026-11-08; one of the page's own bar's as
+            // PlanBarStep says (round 69).
+            bool wait = true, hold = true;
+            if (!wheel) { PlanBarStep(m, out wait, out hold); }
             Point before = AutoScrollPosition;
-            long stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (IsHandleCreated) { WaitForFrameStart(); }
+            var t = new StepTimes { Start = System.Diagnostics.Stopwatch.GetTimestamp() };
+            if (IsHandleCreated)
+            {
+                if (wait) { WaitForFrameStart(); }
+                else { _lastScrollStamp = t.Start; }   // still part of a scroll going on, for the next step's wait
+            }
             int merged = wheel && IsHandleCreated ? TakeQueuedWheelTurns(ref m) : 0;
+            t.Waited = System.Diagnostics.Stopwatch.GetTimestamp();
 
             // The page held still on the screen for the step (HoldStep): the slide and the paint happen under its
             // picture, so the screen shows the page before the step or after it, never the moment between.
-            bool held = IsHandleCreated && HoldStep();
+            bool held = IsHandleCreated && hold && HoldStep();
+            t.Held = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool moved = false;
             try
             {
                 // Sideways: the tilt wheel and a touchpad's sideways swipe (WM_MOUSEHWHEEL), which WinForms ignores
@@ -389,6 +448,7 @@ namespace AutoClicker.UI
                 {
                     base.WndProc(ref m);
                 }
+                t.Slid = System.Diagnostics.Stopwatch.GetTimestamp();
 
                 if (!IsHandleCreated || AutoScrollPosition == before)
                 {
@@ -401,16 +461,88 @@ namespace AutoClicker.UI
                     // repainted, children too, before the slid frame can be shown. The form puts the window into
                     // WS_EX_COMPOSITED for the scroll (a transparent label over the wallpaper left remnants
                     // otherwise) and lets it lapse once scrolling stops: held, it cost ~95% of a core.
-                    try { (FindForm() as IBackdropHost)?.NotifyBackdropScroll(); } catch { }
-                    Invalidate(true);
+                    RepaintOverWallpaper();
                 }
                 PaintNow();
-                NoteStep(stepStart, merged, held);
+                t.Painted = System.Diagnostics.Stopwatch.GetTimestamp();
+                moved = true;
             }
             finally
             {
                 if (held) { _scrollHold.HoldEnd(); }
+                if (moved) { NoteStep(t, merged, held, wheel ? "the wheel" : "its scroll bar"); }
             }
+        }
+
+        private const int SB_LINEUP = 0, SB_LINEDOWN = 1, SB_PAGEUP = 2, SB_PAGEDOWN = 3, SB_THUMBPOSITION = 4, SB_THUMBTRACK = 5,
+                          SB_TOP = 6, SB_BOTTOM = 7, SB_ENDSCROLL = 8;
+
+        /// <summary>
+        /// How a step of the page's OWN scroll bar is taken (round 69, the user: "scrollbar up/down and left/right action cause
+        /// little lag for me"): whether it waits for the screen's next frame first, and whether it is held still under the
+        /// page's picture.
+        ///
+        /// Both were made for the wheel's big, merged steps (2026-11-08), and every step of the bar paid for them too. A drag of
+        /// a page's thumb, measured with Windows' own drag loop (r67check bardrag): a step took 10 to 21 ms, about 3 of them
+        /// waiting for a frame and 3 to 5 putting the picture up and down — more on the user's screen, where Windows composes the
+        /// picture — so the page followed the thumb 42 to 85 times a second while the screen showed 180. Without them a step is
+        /// about 3 ms.
+        ///   • A drag's step (the thumb where the pointer is now): a few pixels each, a step after another as fast as they come.
+        ///     A sliver (up to a sixteenth of the view) neither waits nor is held — whatever frame catches it shows a strip a few
+        ///     pixels tall a frame early, never stale steps piled up (each is painted before the next is looked at). A bigger
+        ///     jump waits for the frame, so it is done before the next; a fling of over a quarter of the view is held as well.
+        ///   • An arrow held (a line, repeated by Windows about twenty times a second): waits for the frame — it costs it no pace —
+        ///     and is not held.
+        ///   • A click in the track (a page, most of the view new, painted over several frames otherwise), Home, End: both.
+        /// </summary>
+        private void PlanBarStep(Message m, out bool wait, out bool hold)
+        {
+            wait = true;
+            hold = true;
+            if (!BarStepsUnheldForTest) { return; }
+            bool vertical = m.Msg == WM_VSCROLL;
+            switch ((int)((long)m.WParam & 0xFFFF))
+            {
+                case SB_LINEUP:
+                case SB_LINEDOWN:
+                    hold = false;
+                    return;
+                case SB_THUMBTRACK:
+                case SB_THUMBPOSITION:
+                {
+                    // Where the drag has the thumb now (what WinForms will scroll to), against where the page is: pixels both.
+                    var si = new SCROLLINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(SCROLLINFO)), fMask = SIF_TRACKPOS };
+                    if (!IsHandleCreated || !GetScrollInfo(Handle, vertical ? SB_VERT : SB_HORZ, ref si)) { return; }
+                    int jump = Math.Abs(si.nTrackPos - (vertical ? -AutoScrollPosition.Y : -AutoScrollPosition.X));
+                    int view = Math.Max(1, vertical ? ClientSize.Height : ClientSize.Width);
+                    wait = jump * 16 > view;
+                    hold = jump * 4 > view;
+                    return;
+                }
+                default:
+                    return;   // a page, the top or the bottom
+            }
+        }
+
+        private const int SB_HORZ = 0, SB_VERT = 1, SIF_TRACKPOS = 0x10;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct SCROLLINFO
+        {
+            public int cbSize, fMask, nMin, nMax, nPage, nPos, nTrackPos;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hwnd, int bar, ref SCROLLINFO si);
+
+        /// <summary>
+        /// When each part of one step ended (Stopwatch ticks), for Live debug's "Scrolling:" line (round 69): the wait for the
+        /// screen's frame, the page's picture put up, the slide (WinForms moving the page and the windows in it), the paint of
+        /// what it uncovered. What is left until NoteStep is the picture taken down.
+        /// </summary>
+        private struct StepTimes
+        {
+            internal long Start, Waited, Held, Slid, Painted;
         }
 
         // ── For Live debug: the last scroll, in numbers ─────────────────────────────────────────────────
@@ -419,25 +551,38 @@ namespace AutoClicker.UI
         private static long _scrollLastStamp;
         private static DateTime _scrollStartedAt;
         private static string _scrollPage;
+        // What moved it last (round 67): "the wheel", "the keys", "its scroll bar", "autoscroll" (a press of the wheel).
+        private static string _scrollBy;
+        // Where the steps' time went (round 69), summed over the scroll's steps, in ms: see StepTimes.
+        private static double _partWait, _partUp, _partSlide, _partPaint, _partDown;
+
+        private static double TicksToMs(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
         /// <summary>One step that moved the page: counted into the scroll it belongs to (steps under 1.5 s apart).</summary>
-        private void NoteStep(long started, int merged, bool held)
+        private void NoteStep(StepTimes t, int merged, bool held, string by)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             if (now - _scrollLastStamp > System.Diagnostics.Stopwatch.Frequency * 3 / 2 || !string.Equals(_scrollPage, Text, StringComparison.Ordinal))
             {
                 _scrollSteps = _scrollMerged = _scrollHeld = 0;
                 _scrollMsTotal = _scrollMsWorst = 0;
+                _partWait = _partUp = _partSlide = _partPaint = _partDown = 0;
                 _scrollStartedAt = DateTime.Now;
                 _scrollPage = Text;
             }
+            _scrollBy = by;
             _scrollLastStamp = now;
-            double ms = (now - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            double ms = TicksToMs(now - t.Start);
             _scrollSteps++;
             _scrollMerged += merged;
             if (held) { _scrollHeld++; }
             _scrollMsTotal += ms;
             if (ms > _scrollMsWorst) { _scrollMsWorst = ms; }
+            _partWait += TicksToMs(t.Waited - t.Start);
+            _partUp += TicksToMs(t.Held - t.Waited);
+            _partSlide += TicksToMs(t.Slid - t.Held);
+            _partPaint += TicksToMs(t.Painted - t.Slid);
+            _partDown += TicksToMs(now - t.Painted);
         }
 
         /// <summary>The last scroll of any page, for Live debug; null before the first.</summary>
@@ -445,11 +590,14 @@ namespace AutoClicker.UI
         {
             if (_scrollSteps == 0) { return null; }
             double ago = (System.Diagnostics.Stopwatch.GetTimestamp() - _scrollLastStamp) / (double)System.Diagnostics.Stopwatch.Frequency;
+            int n = _scrollSteps;
             return "last on " + (_scrollPage ?? "?") + " at " + _scrollStartedAt.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
-                   + (ago < 1.5 ? " (going on)" : "") + " · " + _scrollSteps + " step(s)"
+                   + (ago < 1.5 ? " (going on)" : "") + (_scrollBy != null ? " by " + _scrollBy : "") + " · " + _scrollSteps + " step(s)"
                    + (_scrollMerged > 0 ? ", " + _scrollMerged + " more wheel turn(s) taken together with them" : "")
-                   + " · " + _scrollHeld + " held still · a step " + (_scrollMsTotal / _scrollSteps).ToString("0.0") + " ms on average, "
-                   + _scrollMsWorst.ToString("0.0") + " ms at worst";
+                   + " · " + _scrollHeld + " held still · a step " + (_scrollMsTotal / n).ToString("0.0") + " ms on average, "
+                   + _scrollMsWorst.ToString("0.0") + " ms at worst (frame wait " + (_partWait / n).ToString("0.0")
+                   + ", picture up " + (_partUp / n).ToString("0.0") + ", slide " + (_partSlide / n).ToString("0.0")
+                   + ", paint " + (_partPaint / n).ToString("0.0") + ", picture down " + (_partDown / n).ToString("0.0") + ")";
         }
 
         // ── Holding the page still for a step ──────────────────────────────────────────────────────────────
@@ -627,29 +775,48 @@ namespace AutoClicker.UI
         /// use for them), taken like a wheel turn: begun after a frame, held still and painted at once, so a held key moves
         /// the page whole instead of smearing it. <paramref name="x"/>, <paramref name="y"/>: where to, in pixels from the top left.
         /// </summary>
-        internal void ScrollToByKey(int x, int y)
+        internal void ScrollToByKey(int x, int y) => ScrollStepTo(x, y, waitForFrame: true, holdSmall: true, "the keys");
+
+        /// <summary>
+        /// A step of the wheel's autoscroll (<see cref="WheelAutoScroll"/>, round 67), taken as a key's step — held still and painted
+        /// at once — but without waiting for a frame: it already runs on the frame clock, once a frame. Waiting on the UI thread
+        /// for the next frame at every one of them kept that thread asleep for most of each frame, and the ticks, posted, come
+        /// before clicks and keys in the queue: the click meant to end it would have waited behind them. Round 69: held still
+        /// only for a jump of over a quarter of the view, as a drag of the bar's thumb (see PlanBarStep) — its steps are the
+        /// few pixels a frame the speed gives, and putting the page's picture up and down cost each of them 3 to 5 ms (the
+        /// 10–17 ms steps behind round 68's rests on Settings).
+        /// </summary>
+        internal void ScrollToByAutoscroll(int x, int y) => ScrollStepTo(x, y, waitForFrame: false, holdSmall: false, "autoscroll");
+
+        private void ScrollStepTo(int x, int y, bool waitForFrame, bool holdSmall, string by)
         {
             if (!IsHandleCreated || !AutoScroll) { return; }
             Point before = AutoScrollPosition;
             if (-before.X == x && -before.Y == y) { return; }
-            long stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            WaitForFrameStart();
-            bool held = HoldStep();
+            var t = new StepTimes { Start = System.Diagnostics.Stopwatch.GetTimestamp() };
+            if (waitForFrame) { WaitForFrameStart(); }
+            else { _lastScrollStamp = t.Start; }
+            t.Waited = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool hold = holdSmall || !BarStepsUnheldForTest
+                        || Math.Abs(x + before.X) * 4 > Math.Max(1, ClientSize.Width)
+                        || Math.Abs(y + before.Y) * 4 > Math.Max(1, ClientSize.Height);
+            bool held = hold && HoldStep();
+            t.Held = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool moved = false;
             try
             {
                 AutoScrollPosition = new Point(x, y);
+                t.Slid = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (AutoScrollPosition == before) { return; }
-                if (ShouldShow)
-                {
-                    try { (FindForm() as IBackdropHost)?.NotifyBackdropScroll(); } catch { }
-                    Invalidate(true);
-                }
+                if (ShouldShow) { RepaintOverWallpaper(); }
                 PaintNow();
-                NoteStep(stepStart, 0, held);
+                t.Painted = System.Diagnostics.Stopwatch.GetTimestamp();
+                moved = true;
             }
             finally
             {
                 if (held) { _scrollHold.HoldEnd(); }
+                if (moved) { NoteStep(t, 0, held, by); }
             }
         }
 
@@ -710,6 +877,7 @@ namespace AutoClicker.UI
             }
 
             EnsureComposite();
+            FollowScroll(e.ClipRectangle);
 
             Graphics g = e.Graphics;
             // Pin the wallpaper to the visible viewport (not the scroll offset) and just
@@ -717,7 +885,8 @@ namespace AutoClicker.UI
             g.ResetTransform();
             if (_composed != null)
             {
-                g.DrawImageUnscaled(_composed, 0, 0);
+                WindowBackdrop.Blit(g, _composed, new Rectangle(0, 0, _composed.Width, _composed.Height),
+                                    new Rectangle(0, 0, _composed.Width, _composed.Height));
             }
             else
             {
@@ -726,6 +895,33 @@ namespace AutoClicker.UI
                     g.FillRectangle(b, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
                 }
             }
+        }
+
+        /// <summary>Where the page was scrolled to when the wallpaper on it was last painted whole.</summary>
+        private Point _wallpaperAt;
+
+        /// <summary>
+        /// Called as the page paints: scrolled since its wallpaper was last whole, by something other than a step of the wheel, the
+        /// bar, the keys or the autoscroll (those repaint everything themselves), the page has only had the strip it uncovered
+        /// marked — the rest is the wallpaper slid along with the cards. Everything is asked to paint again. Round 70: a jump from the
+        /// settings search, a section opened with its button, a list made anew left the wallpaper broken across the page, a hard
+        /// line where the slid part ended, until something repainted it (r67check wallshow: every page, every distance).
+        /// </summary>
+        private void FollowScroll(Rectangle painting)
+        {
+            Point at = AutoScrollPosition;
+            if (at == _wallpaperAt) { return; }
+            _wallpaperAt = at;
+            // All of it being painted (a page just shown, a jump of more than a view): nothing slid is left on it.
+            if (!painting.Contains(ClientRectangle)) { Invalidate(true); }
+        }
+
+        /// <summary>Everything on the page repainted for a step that moved it: its wallpaper stands still while the cards move.</summary>
+        private void RepaintOverWallpaper()
+        {
+            _wallpaperAt = AutoScrollPosition;
+            try { (FindForm() as IBackdropHost)?.NotifyBackdropScroll(); } catch { }
+            Invalidate(true);
         }
 
         /// <summary>
@@ -744,30 +940,25 @@ namespace AutoClicker.UI
                 return;
             }
             var dest = new Rectangle(0, 0, child.Width, child.Height);
+            // Clear, not a fill: the caller may have smoothing on, and a smoothed fill covers its first row and column by half only —
+            // what the paint buffer held from another control showed through along every button on a page (round 70).
             if (!ShouldShow)
             {
-                using (var b = new SolidBrush(_base))
-                {
-                    g.FillRectangle(b, dest);
-                }
+                g.Clear(_base);
                 return;
             }
             EnsureComposite();
             if (_composed == null)
             {
-                using (var b = new SolidBrush(_base))
-                {
-                    g.FillRectangle(b, dest);
-                }
+                g.Clear(_base);
                 return;
             }
 
             Point childScreen = child.PointToScreen(Point.Empty);
             Point pageScreen = PointToScreen(Point.Empty);
-            int vx = childScreen.X - pageScreen.X;
-            int vy = childScreen.Y - pageScreen.Y;
-            var src = new Rectangle(vx, vy, child.Width, child.Height);
-            g.DrawImage(_composed, dest, src, GraphicsUnit.Pixel);
+            // Pixel for pixel, its edges whole (round 70: WindowBackdrop.Blit — drawn with the control's own smoothing on, its first
+            // row and column went down at half strength: a thin line round every button standing on the wallpaper).
+            WindowBackdrop.BlitPart(g, _composed, new Point(childScreen.X - pageScreen.X, childScreen.Y - pageScreen.Y), dest.Size, _base);
         }
 
         protected override void Dispose(bool disposing)

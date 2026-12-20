@@ -277,6 +277,7 @@ namespace AutoClicker.UI
             T(_languageCombo, "Interface language. Choosing one offers to restart Tempo so it applies everywhere. English, Español, Français, Deutsch, Italiano, Português.");
             T(_alwaysOnTopCheck, "Keep the Tempo window above other windows.");
             T(_rememberWindowCheck, "Reopen Tempo at the same position and size it had when you last closed it.");
+            T(_wheelAutoScrollCheck, "Press the mouse wheel on a page or a list that scrolls, then move the mouse up or down: it scrolls by itself, faster the further you move it from the round mark. A click, a key or a turn of the wheel stops it. Hold the wheel down while you move and it scrolls only until you let go.");
             T(_rememberTabCheck, "Reopen Tempo on the tab you were last using instead of always starting on Clicker. Handy after a long unattended run: if Windows reboots overnight and Tempo restarts with it, you come back to the Macros tab you left it on rather than the Clicker page.");
             T(_opacitySlider, "Make the Tempo window see-through. 100% is solid; lower values let what's behind show through. Double-click to go back to 100%.");
             // Greyed out with no background image (the note beside it then says "(no image)").

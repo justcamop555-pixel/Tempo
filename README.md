@@ -39,26 +39,24 @@
 > **Use responsibly.** Auto-clicking may break the terms of service of some games and apps,
 > and some anti-cheat systems detect it. You are responsible for how you use Tempo.
 
-## What's new in 1.0.330
+## What's new in 1.0.331
 
-- **A Roblox that ends in the middle of a game is never silent:** Tempo says whether it crashed,
-  closed by itself, froze or was closed by Roblox's update, and why when it can tell, and brings
-  saved accounts back. A client stuck on a black or white screen after a teleport is restarted.
-- **The version picker no longer gets your clients closed:** launches start the version Roblox
-  plays, wait while Roblox's installer runs, and put back the clients it closes.
-- **Anti-AFK keeps your PC awake** while a client is in a game, and works with the clicker and
-  macros running.
-- **Live captions start on every PC,** also without Microsoft's Visual C++ runtime, and say why
-  when they can't. Model downloads resume after a stall.
-- **Nothing is missed while you're away:** notifications that come while Windows is locked or a
-  full-screen app is in front are kept, and one card says how many came.
-- **Tooltips show when you hover,** everywhere, and greyed-out controls say what turns them on.
-- **Smoother tab switches,** with every page made ahead while Tempo waits in the tray.
-- **The theme picker shows each theme's colours,** Keybinds dims the keys of turned-off features,
-  and the layout fits at every scale from 100 to 200 % in all six languages.
+- **Press the mouse wheel to autoscroll,** as in a browser, on any page, list, text or dialog in
+  Tempo. Turn it off under Settings › Window.
+- **Smoother scroll bars:** a drag step takes about 3 ms instead of 10 to 20, and the wheel no
+  longer stops dead over the macro list or the captions transcript.
+- **Roblox crashes that went unnoticed are caught:** a client whose game window is gone, that
+  shows Roblox's crash message or stays frozen is closed and brought back into its game.
+- **A game you close yourself stays closed,** also when Roblox crashes on its way out or you end
+  it in Task Manager after a freeze.
+- **Settings take effect the moment you change them,** and "Record session history and
+  statistics" is saved at last.
+- **The taskbar button keeps the logo you chose,** an animated one included.
+- **Picture backdrops stay clean** after scrolling, a resize or an animated frame.
+- **Live debug** has right-click menus, and Alt+↓ / Alt+↑ jump from problem to problem.
 
-1.0.329 made Tempo open when you start it, the arrow keys scroll the page and the tray menu
-explain itself.
+1.0.330 brought Roblox clients back after any unexpected end, captions that start on every PC
+and tooltips on hover everywhere.
 
 The full notes are on the [release page](https://github.com/justcamop555-pixel/Tempo/releases/latest),
 and every change is in [CHANGELOG.md](CHANGELOG.md).
@@ -281,7 +279,8 @@ your game.
 - **Knows which game each client is in,** from Roblox's own log on your PC, and can tell you when a
   client joins a game, is disconnected or crashes, and why when it can tell. A **crash and freeze
   guard** starts a crashed, frozen or stuck client again as the same account in the game it was
-  last in, at most 3 times in 15 minutes, also while the vault is locked.
+  last in, at most 3 times in 15 minutes, also while the vault is locked. A client left open with
+  Roblox's crash message or no window counts as crashed; a client you close yourself stays closed.
 - **Anti-AFK** (off until you turn it on): every few minutes, each Roblox window in a game gets one
   real key press (F13), so Roblox doesn't disconnect it for idling. It doesn't modify Roblox. It
   waits until you're idle, and it leaves you alone while you use a controller or play something
@@ -299,8 +298,9 @@ your game.
 **38 built-in themes**, each shown in the picker with its own colours (or **Match Windows** to follow
 the system's light/dark setting live), your own accent colour, optional picture or animated GIF backdrops with a Dim slider, Tempo's own slim
 scroll bars and six languages (English, Spanish, French, German, Italian, Portuguese). A themed tray menu with a tip on every item, start with Windows (and, if you like, open the
-window at sign-in), per-tab scroll memory, any tab in a window of its own (right-click it in the
-sidebar), and windows that fit at every scale from 100% to 200%, in all six languages.
+window at sign-in), per-tab scroll memory, browser-style autoscroll with a press of the mouse
+wheel, any tab in a window of its own (right-click it in the sidebar), and windows that fit at
+every scale from 100% to 200%, in all six languages.
 Colours stay right with HDR on.
 
 ### 🛡 Dependable
@@ -315,7 +315,8 @@ screen, which is exactly when you were most likely to miss one.
 window position, tab, settings and click totals the moment Windows says the session is ending.
 
 **Live debug** (Settings › Help & troubleshooting) shows a health check, live engine stats and a colour-coded
-event stream, with a real search (`"a phrase"`, `-hide`, `tag:captions`, `level:warn`). New lines
+event stream, with a real search (`"a phrase"`, `-hide`, `tag:captions`, `level:warn`), right-click
+menus, and Alt+↓ / Alt+↑ to jump from problem to problem. New lines
 that arrive below where you're reading are counted, a click away. It also says whether Windows will
 *really* start Tempo at sign-in, and whether a Roblox sign-in is open. **Copy** gives you the right
 text to paste into a bug report.

@@ -241,6 +241,17 @@ namespace AutoClicker.UI
                 // button would be accent text on an accent fill, i.e. invisible.
                 Selected = false,
             };
+            // Round 71: its corners show what the strip paints — the wallpaper's piece when there is one — not the strip's
+            // BackColor, which left flat notches in all four corners over a wallpaper.
+            b.BackdropPainter = (g, c) =>
+            {
+                Theme t = _theme ?? Theme.ForKind(Models.ThemeKind.Dark);
+                if (_backdrop == null || _strip == null
+                    || !WindowBackdrop.PaintPart(g, c, _strip, _backdrop, _backdropDim, t.Surface))
+                {
+                    g.Clear(t.Surface);
+                }
+            };
             return b;
         }
 
@@ -475,7 +486,7 @@ namespace AutoClicker.UI
             {
                 if (dimPercent == _backdropDim) { return; }
                 _backdropDim = dimPercent;
-                _strip.Invalidate();
+                _strip.Invalidate(true);   // its buttons' corners show the strip's piece too (round 71)
                 BackdropTabPage page = Page;
                 if (page != null)
                 {
@@ -486,7 +497,7 @@ namespace AutoClicker.UI
             }
             _backdrop = img;
             _backdropDim = dimPercent;
-            _strip.Invalidate();
+            _strip.Invalidate(true);
             ApplyBackdropToPage();
             if (img == null) { SetComposited(false); }
         }
@@ -509,7 +520,7 @@ namespace AutoClicker.UI
         public void InvalidateBackdrop()
         {
             if (_backdrop == null || IsDisposed || !Visible || WindowState == FormWindowState.Minimized) { return; }
-            _strip.Invalidate();
+            _strip.Invalidate(true);
             Page?.InvalidateBackdrop();
         }
 

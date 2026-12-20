@@ -453,7 +453,14 @@ namespace AutoClicker.UI
                     {
                         break;
                     }
-                    last.Width = width;
+                    // Painting held for the change (round 70): Windows paints the whole list inside LVM_SETCOLUMNWIDTH, and it is
+                    // painted again anyway for what asked for this fit — new rows, a new size. 145 of the 350 ms an unlock held
+                    // the window were that one call (dotnet-trace, 2026-12-16); a window being sized paid it at every step. The
+                    // scroll bars are redone as painting comes back, so the next pass sees the room there really is.
+                    bool held = IsHandleCreated;
+                    if (held) { BeginUpdate(); }
+                    try { last.Width = width; }
+                    finally { if (held) { EndUpdate(); } }
                 }
 
                 // Windows redoes a list's scroll bars when a column's width changes. A list refilled with drawing

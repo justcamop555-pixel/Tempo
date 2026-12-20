@@ -26,8 +26,9 @@ namespace AutoClicker.Utils
     /// the exe's icon. Shortcuts that open another copy of Tempo are left alone. Runs off the UI thread.
     ///
     /// The taskbar button itself (round 39b, "gif instead of one frame") no longer comes from here unless Tempo is pinned:
-    /// <see cref="TaskbarIdentity"/> gives Tempo's windows an identity of their own, and the button then shows the window's
-    /// icon — every frame of an animated logo. A pinned button is drawn from its pin, which this keeps on the still logo.
+    /// <see cref="TaskbarIdentity"/> gives Tempo's windows an identity of their own — one per logo since round 68, with
+    /// this file's still icon as its relaunch icon (<see cref="KeepIcon"/>) — and the button shows that picture, or every
+    /// frame of a logo that plays. A pinned button is drawn from its pin, which this keeps on the still logo.
     /// </summary>
     public static class ShellLogo
     {
@@ -202,6 +203,17 @@ namespace AutoClicker.Utils
         {
             try { return Path.GetFullPath(Environment.ExpandEnvironmentVariables(p.Trim().Trim('"'))); }
             catch { return p ?? ""; }
+        }
+
+        /// <summary>
+        /// The logo's still icon as the file the shortcuts wear (tempo-logo-&lt;hash&gt;.ico, written once), or null — for
+        /// <see cref="TaskbarIdentity"/>, which names the taskbar ID after it and hands it to Windows as the button's
+        /// picture. Under the sync's lock, so the two never write the same file at once. Any thread.
+        /// </summary>
+        internal static string KeepIcon(byte[] ico)
+        {
+            if (ico == null || ico.Length == 0) { return null; }
+            lock (Gate) { return Keep(FolderForTest ?? Folder, ico, ".ico"); }
         }
 
         /// <summary>The bytes as a file named after them (so a new picture always has a new name), written once.</summary>

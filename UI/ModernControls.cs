@@ -109,6 +109,59 @@ namespace AutoClicker.UI
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hWnd, int bar, ref SCROLLINFO si);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct SCROLLINFO { public int cbSize, fMask, nMin, nMax, nPage, nPos, nTrackPos; }
+
+        /// <summary>
+        /// True when <paramref name="c"/>'s own vertical scroll bar still has somewhere to go the way a wheel turn of
+        /// <paramref name="delta"/> points (negative: down). False with no bar, or everything already in view.
+        /// </summary>
+        public static bool CanScroll(Control c, int delta)
+        {
+            try
+            {
+                if (c == null || !c.IsHandleCreated) { return false; }
+                var si = new SCROLLINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(SCROLLINFO)), fMask = 0x17 };
+                if (!GetScrollInfo(c.Handle, 1 /* SB_VERT */, ref si)) { return false; }
+                if (si.nPage == 0 || si.nMax - si.nMin + 1 <= si.nPage) { return false; }   // everything shows
+                return delta < 0 ? si.nPos + si.nPage <= si.nMax : si.nPos > si.nMin;
+            }
+            catch { return true; }   // unknown: the control keeps the wheel, as before
+        }
+
+        /// <summary>
+        /// The wheel for a list or a text that sits on a scrolling page (round 67): it scrolls itself while it can, and once it
+        /// is at its end — or has nothing to scroll — the turn goes on to the page, as in a browser. A list box and a rich text
+        /// take every turn whether or not they can act on it, so the page stood still under the pointer: the Macros tab's saved
+        /// macros and the Captions transcript were the two dead spots the wheel scan found on the main pages (186 points).
+        /// True when the turn was handed on (the caller marks it handled and does nothing more with it).
+        /// </summary>
+        public static bool HandOnAtEnd(Control source, MouseEventArgs e)
+        {
+            if (source == null || e == null || e.Delta == 0 || CanScroll(source, e.Delta)) { return false; }
+            // Round 71: Ctrl+wheel stays the control's own, as it was before round 67 (a rich text zooms with it): it was handed on
+            // as a plain turn and scrolled the page.
+            if ((Control.ModifierKeys & Keys.Control) != 0) { return false; }
+            Control p = source.Parent;
+            while (p != null && !(p is ScrollableControl sc && sc.AutoScroll)) { p = p.Parent; }
+            if (p == null || !p.IsHandleCreated) { return false; }   // nothing around it scrolls: it keeps its own wheel, as before
+            if (e is HandledMouseEventArgs h) { h.Handled = true; }
+            // POSTED, not sent: a list box takes its wheel with its painting switched off (ScrollSkin's way round Windows' slow list
+            // animation), and a page scrolled from inside that would slide the list along with nothing to paint what the slide
+            // uncovered of it. Posted, the page takes the turn once the list is done — and with any turns queued behind it.
+            IntPtr wParam = WheelWParam(e.Delta);
+            Point s = source.PointToScreen(new Point(e.X, e.Y));
+            IntPtr lParam = (IntPtr)((s.Y << 16) | (s.X & 0xFFFF));
+            PostMessage(p.Handle, WM_MOUSEWHEEL, wParam, lParam);
+            return true;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         /// <summary>Forwards <paramref name="e"/> from <paramref name="source"/> to its scrolling parent.</summary>
         public static void ToParent(Control source, MouseEventArgs e)
         {
@@ -122,11 +175,26 @@ namespace AutoClicker.UI
             }
             if (p == null || !p.IsHandleCreated) return;
 
-            // WPARAM: delta in the high word. LPARAM: cursor position in screen coords.
-            IntPtr wParam = (IntPtr)((long)e.Delta << 16);
+            // WPARAM: delta in the high word, the keys held in the low one. LPARAM: cursor position in screen coords.
+            IntPtr wParam = WheelWParam(e.Delta);
             Point s = source.PointToScreen(new Point(e.X, e.Y));
             IntPtr lParam = (IntPtr)((s.Y << 16) | (s.X & 0xFFFF));
             SendMessage(p.Handle, WM_MOUSEWHEEL, wParam, lParam);
+        }
+
+        /// <summary>
+        /// A wheel turn's WPARAM as Windows sends it: the turn in the high word, the keys and buttons held in the low one
+        /// (round 71 — a turn handed on said no key was held, so Shift+wheel over a list at its end scrolled the page up and
+        /// down instead of sideways).
+        /// </summary>
+        private static IntPtr WheelWParam(int delta)
+        {
+            Keys mods = Control.ModifierKeys;
+            MouseButtons held = Control.MouseButtons;
+            int keys = ((mods & Keys.Shift) != 0 ? 0x0004 : 0) | ((mods & Keys.Control) != 0 ? 0x0008 : 0)
+                       | ((held & MouseButtons.Left) != 0 ? 0x0001 : 0) | ((held & MouseButtons.Right) != 0 ? 0x0002 : 0)
+                       | ((held & MouseButtons.Middle) != 0 ? 0x0010 : 0);
+            return (IntPtr)(((long)delta << 16) | (uint)(keys & 0xFFFF));
         }
     }
 
@@ -996,11 +1064,13 @@ namespace AutoClicker.UI
             Color text = th != null ? th.Text : ForeColor;
             Color muted = th != null ? th.TextMuted : Color.Gray;
 
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            // Background.
+            // Background, before smoothing is on: a smoothed fill covers its first row and column by half only, and what the paint
+            // buffer held from another control showed through there (round 70, r67check leaks).
+            g.SmoothingMode = SmoothingMode.None;
             using (var b = new SolidBrush(input))
                 g.FillRectangle(b, new Rectangle(0, 0, Width, Height));
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
 
             // Arrow area scales with the (DPI-dependent) control height.
             int aw = Math.Max(20, Height);
@@ -1611,6 +1681,16 @@ namespace AutoClicker.UI
 
         protected override void OnBackColorChanged(EventArgs e) { base.OnBackColorChanged(e); PaintFrame(); }
 
+        /// <summary>
+        /// At the transcript's top or end (or with all of it in view) a turn of the wheel goes on to the page around it
+        /// (round 67: the wheel scan's dead spot over the Captions transcript). Where nothing around it scrolls, it keeps it.
+        /// </summary>
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (WheelBubble.HandOnAtEnd(this, e)) { return; }
+            base.OnMouseWheel(e);
+        }
+
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -1910,11 +1990,13 @@ namespace AutoClicker.UI
             Color glyph = th != null ? th.TextMuted : Color.Gray;
 
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
                 int w = _buttons.Width;
                 int h = _buttons.Height;
+                // Filled before smoothing is on, as the closed combo box is (round 70).
+                g.SmoothingMode = SmoothingMode.None;
                 using (var b = new SolidBrush(input))
                     g.FillRectangle(b, 0, 0, w, h);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
 
                 // Just a faint vertical hairline separating the spinner from the field —
                 // no heavy boxes — matching the mockup's clean stacked chevrons.
@@ -2070,6 +2152,30 @@ namespace AutoClicker.UI
             GdiDib.BitBlt(hdc, 0, 0, width, height, dib.Dc, 0, 0, GdiDib.SRCCOPY);
         }
 
+        /// <summary>
+        /// <see cref="Paint"/> for a part of a window — an owner-drawn row (round 69: MacroListBox): <paramref name="paint"/>
+        /// draws in the window's own coordinates, as if straight onto <paramref name="hdc"/>, and only <paramref name="at"/> is
+        /// copied there. It must fill every pixel of <paramref name="at"/> first.
+        /// </summary>
+        public static void PaintAt(IntPtr hdc, Rectangle at, Action<Graphics> paint)
+        {
+            if (hdc == IntPtr.Zero || at.Width <= 0 || at.Height <= 0 || paint == null) { return; }
+            GdiDib dib = _dib;
+            if (dib == null || dib.Width < at.Width || dib.Height < at.Height)
+            {
+                int w = Math.Max(at.Width, dib?.Width ?? 0), h = Math.Max(at.Height, dib?.Height ?? 0);
+                dib?.Dispose();
+                dib = _dib = new GdiDib(w, h);
+            }
+            using (var g = Graphics.FromHdc(dib.Dc))
+            {
+                g.SetClip(new Rectangle(0, 0, at.Width, at.Height));   // the clip is kept in the picture's own pixels
+                g.TranslateTransform(-at.X, -at.Y);
+                paint(g);
+            }
+            GdiDib.BitBlt(hdc, at.X, at.Y, at.Width, at.Height, dib.Dc, 0, 0, GdiDib.SRCCOPY);
+        }
+
         /// <summary>The same onto a window's own DC (GetDC): for drawing over what its default painting left.</summary>
         public static void PaintWindow(IntPtr hwnd, int width, int height, Action<Graphics> paint)
         {
@@ -2083,6 +2189,49 @@ namespace AutoClicker.UI
 
     internal static class ModernPaint
     {
+        // ── A see-through control that only moved (round 69) ─────────────────────────────────────────────────
+        //
+        // WinForms repaints a control with a see-through background whenever it moves (Control.OnMove: what is behind it may
+        // be different now) — and scrolling a page moves every control on it at every step. On Statistics that was every
+        // stat card and the click bar, painted whole at each step of a scroll: 21 paints a step there, against 4 on Settings
+        // (r67check barpaints). Over one colour nothing behind such a control is different, and the slide (ScrollWindowEx) or
+        // the move (SetWindowPos) carried its pixels along with it. So the paint WM_MOVE asked for is taken back — that one
+        // only: a control that had something to paint already (a new value, a part the scroll just uncovered) still paints it,
+        // and over a wallpaper, which differs from place to place, it repaints as before.
+
+        internal const int WM_MOVE = 0x0003;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetUpdateRect(IntPtr hwnd, IntPtr rect, bool erase);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ValidateRect(IntPtr hwnd, IntPtr rect);
+
+        /// <summary>Whether <paramref name="c"/> has something waiting to be painted.</summary>
+        internal static bool OwesPaint(Control c) => c != null && c.IsHandleCreated && GetUpdateRect(c.Handle, IntPtr.Zero, false);
+
+        /// <summary>Whether a page with a wallpaper is behind <paramref name="c"/> (what shows through it differs from place to place).</summary>
+        internal static bool OverWallpaper(Control c)
+        {
+            for (Control p = c?.Parent; p != null; p = p.Parent)
+            {
+                if (p is BackdropTabPage page) { return page.HasBackdropImage; }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Handles WM_MOVE for a see-through control whose look does not depend on where it is (<paramref name="sameLookAnywhere"/>):
+        /// the repaint WinForms asks for is taken back unless something was waiting to be painted before. True when it handled
+        /// the message (base.WndProc already called through <paramref name="baseWndProc"/>).
+        /// </summary>
+        internal static bool MovedOnly(Control c, ref Message m, bool sameLookAnywhere, MessageHandler baseWndProc)
+        {
+            if (m.Msg != WM_MOVE || !sameLookAnywhere || c == null || !c.IsHandleCreated || OwesPaint(c)) { return false; }
+            baseWndProc(ref m);
+            ValidateRect(c.Handle, IntPtr.Zero);
+            return true;
+        }
+
+        internal delegate void MessageHandler(ref Message m);
+
         /// <summary>
         /// Fills an owner-drawn control's background for a transparent BackColor by
         /// blitting the wallpaper slice behind it from the nearest BackdropTabPage, so

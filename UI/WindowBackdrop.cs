@@ -95,20 +95,82 @@ namespace AutoClicker.UI
 
         public static bool Paint(Graphics g, Control surface, Image img, int dimPercent, Color baseColor)
         {
-            if (g == null || surface == null || img == null)
+            if (g == null) { return false; }
+            Bitmap slice = Compose(surface, img, dimPercent, baseColor);
+            if (slice == null) { return false; }
+            // The whole point: a plain unscaled blit instead of a rescale + scrim fill.
+            Blit(g, slice, new Rectangle(0, 0, slice.Width, slice.Height), new Rectangle(0, 0, slice.Width, slice.Height));
+            return true;
+        }
+
+        /// <summary>
+        /// The part of <paramref name="surface"/>'s slice that lies behind <paramref name="child"/>, a window of its own standing on
+        /// it — a row of the sidebar (round 70). The same picture the surface itself shows there: the rows used to scale a slice of
+        /// their own each, and kept the frame they had last painted while an animated wallpaper went on around them.
+        /// </summary>
+        public static bool PaintPart(Graphics g, Control child, Control surface, Image img, int dimPercent, Color baseColor)
+        {
+            if (g == null || child == null || child.Width <= 0 || child.Height <= 0) { return false; }
+            Bitmap slice = Compose(surface, img, dimPercent, baseColor);
+            if (slice == null) { return false; }
+            Point at;
+            try { at = surface.PointToClient(child.PointToScreen(Point.Empty)); }
+            catch { return false; }
+            BlitPart(g, slice, at, child.Size, baseColor);
+            return true;
+        }
+
+        /// <summary>
+        /// The <paramref name="size"/> of <paramref name="picture"/> from <paramref name="at"/>, at the top left of <paramref name="g"/>
+        /// (<see cref="Blit"/>). What lies past the picture's edge is <paramref name="beyond"/>: it would keep what the buffer last held.
+        /// </summary>
+        internal static void BlitPart(Graphics g, Image picture, Point at, Size size, Color beyond)
+        {
+            var part = new Rectangle(at, size);
+            Rectangle have = Rectangle.Intersect(part, new Rectangle(0, 0, picture.Width, picture.Height));
+            if (have != part) { g.Clear(Color.FromArgb(255, beyond)); }
+            if (have.Width <= 0 || have.Height <= 0) { return; }
+            Blit(g, picture, new Rectangle(have.X - at.X, have.Y - at.Y, have.Width, have.Height), have);
+        }
+
+        /// <summary>
+        /// Puts down a finished picture pixel for pixel, whatever <paramref name="g"/> is set to draw shapes with. With smoothing on
+        /// — as a control that then paints rounded shapes has it — GDI+ smooths the edges of a picture as well: its first row and
+        /// first column went down at half strength, over whatever the paint buffer (one for every control) last held. Thin lines
+        /// along the top and the left of every row of the sidebar, and of every button on a page, over a wallpaper, different at
+        /// each repaint (found round 70, r67check animstress). The picture must have no see-through parts of its own.
+        /// </summary>
+        internal static void Blit(Graphics g, Image picture, Rectangle to, Rectangle from)
+        {
+            GraphicsState was = g.Save();
+            try
             {
-                return false;
+                g.SmoothingMode = SmoothingMode.None;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(picture, to, from, GraphicsUnit.Pixel);
+            }
+            finally { g.Restore(was); }
+        }
+
+        /// <summary><paramref name="surface"/>'s finished slice (picture and scrim), made only when something about it changed. Null when there is none.</summary>
+        private static Bitmap Compose(Control surface, Image img, int dimPercent, Color baseColor)
+        {
+            if (surface == null || img == null)
+            {
+                return null;
             }
             Form f = surface.FindForm();
             if (f == null)
             {
-                return false;
+                return null;
             }
             Size fc = f.ClientSize;
             Rectangle cover = CoverRect(img.Size, fc);
             if (cover.IsEmpty)
             {
-                return false;
+                return null;
             }
 
             // The surface's top-left in FORM-client coordinates. For a viewport-pinned
@@ -116,12 +178,12 @@ namespace AutoClicker.UI
             // (0,0) doesn't move as content scrolls), so the wallpaper stays pinned.
             Point off;
             try { off = f.PointToClient(surface.PointToScreen(Point.Empty)); }
-            catch { return false; }
+            catch { return null; }
 
             int w = surface.Width, h = surface.Height;
             if (w <= 0 || h <= 0)
             {
-                return false;
+                return null;
             }
 
             int epoch;
@@ -175,7 +237,9 @@ namespace AutoClicker.UI
                 }
                 using (Graphics bg = Graphics.FromImage(slice.Bmp))
                 {
-                    bg.Clear(Color.Transparent);
+                    // On the theme's colour, as a page's is (BackdropTabPage): a picture with see-through parts showed whatever the
+                    // buffer had held before through them, up here and in the sidebar (round 70).
+                    bg.Clear(Color.FromArgb(255, baseColor));
                     bg.DrawImageUnscaled(slice.Scaled, 0, 0);
                     int alpha = Math.Max(0, Math.Min(95, dimPercent)) * 255 / 100;
                     using (var scrim = new SolidBrush(Color.FromArgb(alpha, baseColor)))
@@ -186,10 +250,7 @@ namespace AutoClicker.UI
                 slice.Dim = dimPercent;
                 slice.BaseArgb = baseColor.ToArgb();
             }
-
-            // The whole point: a plain unscaled blit instead of a rescale + scrim fill.
-            g.DrawImageUnscaled(slice.Bmp, 0, 0);
-            return true;
+            return slice.Bmp;
         }
     }
 }

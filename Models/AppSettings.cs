@@ -752,6 +752,12 @@ namespace AutoClicker.Models
         public int WindowOpacity { get; set; } = 100;
         public bool AdvancedUnlockSpeed { get; set; } = false;
 
+        /// <summary>
+        /// Round 67: a press of the mouse wheel on anything in Tempo that scrolls starts a browser-style autoscroll (UI/WheelAutoScroll):
+        /// move the pointer away from the mark and the page scrolls by itself. On by default, as in a browser; Settings › Window.
+        /// </summary>
+        public bool WheelAutoScroll { get; set; } = true;
+
         // How strongly the full-window background GIF is dimmed for readability,
         // as a percentage (0 = image at full strength, higher = more dimmed).
         public int BackgroundDim { get; set; } = 55;
@@ -848,7 +854,8 @@ namespace AutoClicker.Models
         /// Smoother play: with several Roblox clients open, every one but the client in front runs in Windows' efficiency
         /// mode at below-normal priority (Task Manager's "Efficiency mode"), and Tempo holds back its own animations while
         /// a Roblox window is in front. Process settings only — nothing goes into Roblox — and all put back when off or on
-        /// exit. On by default (asked for, 2026-11-01).
+        /// exit. On by default (asked for, 2026-11-01); only while the account manager is on (round 71: it ran with the
+        /// manager off too, where its switch cannot be reached).
         /// </summary>
         public bool RobloxSmootherPlay { get; set; } = true;
 

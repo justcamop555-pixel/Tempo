@@ -352,6 +352,15 @@ namespace AutoClicker.UI
             Visible == o.Visible && Enabled == o.Enabled && Screen == o.Screen && Arrow == o.Arrow
             && ThumbStart == o.ThumbStart && ThumbEnd == o.ThumbEnd;
 
+        /// <summary>
+        /// The bar would be drawn the same, wherever it is now (round 69): its size, arrows, thumb and state. A list on a page
+        /// that scrolls moves with the page — its bar is somewhere else on the screen at every step, and its cover, a window
+        /// beside it, has moved along with its picture — so it is not drawn again for that.
+        /// </summary>
+        public bool LooksLike(ScrollBarState o) =>
+            Visible == o.Visible && Enabled == o.Enabled && Screen.Size == o.Screen.Size && Arrow == o.Arrow
+            && ThumbStart == o.ThumbStart && ThumbEnd == o.ThumbEnd;
+
         public override bool Equals(object obj) => obj is ScrollBarState o && Equals(o);
         public override int GetHashCode() => Screen.GetHashCode() ^ (ThumbStart * 397) ^ ThumbEnd;
     }
@@ -932,6 +941,9 @@ namespace AutoClicker.UI
                     h.Visible = false;
                 }
                 bool changedV = !v.Equals(_v), changedH = !h.Equals(_h);
+                // A child cover is drawn again only when its bar looks different (round 69): one that only moved — its list
+                // slid with a page being scrolled, every step — moved with its picture (see ScrollBarState.LooksLike).
+                bool lookV = !v.LooksLike(_v), lookH = !h.LooksLike(_h);
                 _v = v;
                 _h = h;
                 if (TopLevelTarget)
@@ -941,8 +953,8 @@ namespace AutoClicker.UI
                 }
                 else
                 {
-                    PlaceCover(_coverV, v, h, true, changedV);
-                    PlaceCover(_coverH, h, v, false, changedH);
+                    PlaceCover(_coverV, v, h, true, lookV);
+                    PlaceCover(_coverH, h, v, false, lookH);
                 }
             }
             catch (Exception ex) { Utils.Logger.Swallow("ScrollSkin.Sync", ex); }

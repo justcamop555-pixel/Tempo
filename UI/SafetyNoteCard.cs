@@ -396,14 +396,16 @@ namespace AutoClicker.UI
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            // The two fills before smoothing is on: smoothed, their first row and column cover by half only, over whatever the paint
+            // buffer last held (round 70).
             using (var fill = new SolidBrush(_theme.Surface)) { g.FillRectangle(fill, ClientRectangle); }
             // The accent along the top, as the dialog's strip was.
             using (var accent = new SolidBrush(_theme.Accent))
             {
                 g.FillRectangle(accent, new Rectangle(0, 0, Width, Px(4)));
             }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath path = Rounded(r, Px(12)))
             using (var pen = new Pen(Theme.Blend(_theme.Surface, _theme.Accent, 0.55), Math.Max(1f, Scale)))
             {

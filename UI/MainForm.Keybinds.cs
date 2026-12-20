@@ -389,6 +389,11 @@ namespace AutoClicker.UI
             help.MaximumSize = new Size(760, 0);
             help.AutoSize = true;
             help.ForeColor = _theme.TextMuted;
+            // Fitted to a page narrower than designed, with what follows (FitKeybindsWidth, round 69).
+            _keybindsHelpLabel = help;
+            _keybindDescLabels.Clear();
+            _keybindNatural.Clear();
+            _keybindsSqueeze = -1;
 
             // Measure the wrapped height so the controls below never collide with it,
             // regardless of translation length.
@@ -404,6 +409,7 @@ namespace AutoClicker.UI
 
             var resetBtn = UiFactory.Button(Utils.Localization.T("Reset to defaults"), 172, rowY, 150, 32);
             resetBtn.Click += OnResetKeybinds;
+            _keybindsResetBtn = resetBtn;
 
 
             // MaximumSize, or this runs off the page. The notice is AutoSize and its width
@@ -530,6 +536,7 @@ namespace AutoClicker.UI
             stepCaption.Width = MeasureLayout(stepCaption.Text, stepCaption.Font, 0, TextFormatFlags.Default).Width + 4;
             stepCaption.Height = 16;
             page.Controls.Add(stepCaption);
+            _keybindsStepCaption = stepCaption;
 
             // Park the dirty label after the caption rather than at a hard-coded 448.
             // This row is the only place it can live — everything below it moves with the
@@ -723,6 +730,7 @@ namespace AutoClicker.UI
             desc.Size = new Size(descWidth, descH);
             page.Controls.Add(desc);
             TipStyle.FollowText(desc);
+            _keybindDescLabels.Add(desc);
             // The next row's macro picker starts 4 px above that row, so a description ends at least 2 px short of it.
             return Math.Max(rowHeight, 3 + descH + 6);
         }
@@ -1159,6 +1167,156 @@ namespace AutoClicker.UI
             int line = MeasureLayout("Ag", notice.Font, 0, flags).Height;
             int text = MeasureLayout(notice.Text, notice.Font, width, flags).Height;
             return Math.Max(line, Math.Min(text, line * 8)) + notice.Padding.Vertical;
+        }
+
+        // ── The column on a page narrower than designed (round 69) ──────────────────────────────────────────────────────
+        //
+        // This page is laid out to a 772 px column (at 100 %), the widest of any page: in Tempo's smallest window it ends
+        // 3 px short of the vertical scroll bar. A window the screen cannot hold at that minimum is allowed to be smaller
+        // (ScaledMinimumSize: 1960 px at 200 % on a 1920-px screen, 1225 at 125 % on a 1024-px one), and the column then ran
+        // under the scroll bar, with a sideways one: 17 to 34 px at 200 % on 1920 (the layout scan, opening on Keybinds; in
+        // 1.0.330 as well). Now its wide parts take the room there is, and their own widths come back with the room:
+        //   • the help, the notices, the keyboard line and the section headings end where the page does;
+        //   • the descriptions and the quick-play pickers first move left into the gap after the key fields, then narrow;
+        //     a description may take its row's spare height for the line it gains, never more (past that it ends in "…"
+        //     with the whole of it on hover, as any long one does);
+        //   • the help text, a line longer, moves the button row and everything under it down by that line.
+        // Nothing is touched while the page has its room (the start-up fitter's own adjustments stay as they are).
+
+        private Label _keybindsHelpLabel;
+        private Control _keybindsResetBtn, _keybindsStepCaption;
+        private readonly List<Label> _keybindDescLabels = new List<Label>();
+        /// <summary>Each fitted control as built: its base left (the centring's note), width and height. Taken at the first fit.</summary>
+        private readonly Dictionary<Control, Rectangle> _keybindNatural = new Dictionary<Control, Rectangle>();
+        private int _keybindsHelpNaturalMax, _keybindsDirtyNaturalMax;
+        /// <summary>How many px narrower than designed the column was last fitted to; -1 before the first look.</summary>
+        private int _keybindsSqueeze = -1;
+
+        /// <summary>How many px narrower than designed the Keybinds column is fitted to now (0 = as built) — for tests.</summary>
+        internal int KeybindsSqueeze => Math.Max(0, _keybindsSqueeze);
+
+        private int KeybindBaseLeft(Control c) => _autoFitBaseLeft.TryGetValue(c, out int b) ? b : c.Left;
+
+        /// <summary>
+        /// Fits the column to <paramref name="page"/>'s width (see above). Called first thing by CenterPageContent, which runs
+        /// whenever the page's size or its scroll bar changes and at every switch to it, so the centring works from the widths
+        /// the column will have. True when something changed.
+        /// </summary>
+        private bool FitKeybindsWidth(TabPage page)
+        {
+            Label help = _keybindsHelpLabel;
+            if (page == null || help == null || help.IsDisposed || !ReferenceEquals(help.Parent, page) || !page.IsHandleCreated) { return false; }
+            // The centring notes are taken once the window is scaled (OnLoad): before that nothing is in its final units.
+            if (!_autoFitBaseLeft.ContainsKey(help)) { return false; }
+            int avail = page.ClientSize.Width;
+            if (avail <= 0) { return false; }
+            int right = avail - L(3);   // as built: 3 px between the column and the scroll bar
+            int squeeze = Math.Max(0, L(772) - right);
+            if (squeeze == _keybindsSqueeze || (squeeze == 0 && _keybindsSqueeze <= 0))
+            {
+                _keybindsSqueeze = squeeze;
+                return false;
+            }
+
+            var wide = new List<Control>();
+            wide.AddRange(_keybindNotices);
+            foreach (KeyValuePair<KeybindSectionHeading, List<HotkeyAction>> section in _keybindSections) { wide.Add(section.Key); }
+            var column = new List<Control>();
+            column.AddRange(_keybindDescLabels);
+            column.AddRange(_macroSlotCombos.Values);
+            if (_keybindNatural.Count == 0)
+            {
+                // First narrowed: everything is as built (or as the start-up fitter left it) — that is what comes back.
+                var all = new List<Control>(wide);
+                all.AddRange(column);
+                foreach (Control c in all)
+                {
+                    if (c != null && !c.IsDisposed) { _keybindNatural[c] = new Rectangle(KeybindBaseLeft(c), 0, c.Width, c.Height); }
+                }
+                _keybindsHelpNaturalMax = help.MaximumSize.Width > 0 ? help.MaximumSize.Width : help.Width;
+                _keybindsDirtyNaturalMax = _keybindsDirtyLabel != null ? _keybindsDirtyLabel.MaximumSize.Width : 0;
+            }
+            _keybindsSqueeze = squeeze;
+
+            // Where the key fields end: the descriptions keep at least 6 px (at 100 %) after them.
+            int keyRight = 0;
+            foreach (HotkeyCaptureControl field in _bindingControls.Values)
+            {
+                if (field != null && !field.IsDisposed) { keyRight = Math.Max(keyRight, KeybindBaseLeft(field) + field.Width); }
+            }
+
+            page.SuspendLayout();
+            try
+            {
+                foreach (Control c in wide)
+                {
+                    if (c == null || c.IsDisposed || !_keybindNatural.TryGetValue(c, out Rectangle n)) { continue; }
+                    int w = Math.Max(L(160), Math.Min(n.Width, right - n.X));
+                    if (c.Width != w) { c.Width = w; }
+                }
+                foreach (Control c in column)
+                {
+                    if (c == null || c.IsDisposed || !_keybindNatural.TryGetValue(c, out Rectangle n)) { continue; }
+                    int over = Math.Max(0, n.X + n.Width - right);
+                    int shift = keyRight > 0 ? Math.Min(over, Math.Max(0, n.X - (keyRight + L(6)))) : 0;
+                    int left = n.X - shift;
+                    int w = Math.Max(L(120), Math.Min(n.Width, right - left));
+                    // Moved in the centring's notes too, or the next centring would put it back; kept where the page is now.
+                    int was = KeybindBaseLeft(c);
+                    if (was != left)
+                    {
+                        _autoFitBaseLeft[c] = left;
+                        c.Left += left - was;
+                    }
+                    if (c.Width != w) { c.Width = w; }
+                    if (c is Label desc)
+                    {
+                        int h = n.Height;
+                        if (w < n.Width)
+                        {
+                            // As AddKeybindRow sizes it, at the new width — in the room its row has: it starts 3 px into a
+                            // 40 px row and ends at least 2 px short of the next row's macro picker (4 px above that row).
+                            int line = MeasureLayout("Ag", desc.Font, 0, TextFormatFlags.NoPrefix).Height;
+                            int text = MeasureLayout(desc.Text, desc.Font, w, TextFormatFlags.NoPrefix).Height;
+                            int want = Math.Max(line, Math.Min(text, 3 * line)) + 2;
+                            h = Math.Max(n.Height, Math.Min(want, Math.Max(n.Height, L(31))));
+                        }
+                        if (desc.Height != h) { desc.Height = h; }
+                    }
+                }
+                if (_keybindsDirtyLabel != null && !_keybindsDirtyLabel.IsDisposed && _keybindsDirtyNaturalMax > 0)
+                {
+                    int w = Math.Max(L(160), Math.Min(_keybindsDirtyNaturalMax, right - KeybindBaseLeft(_keybindsDirtyLabel)));
+                    if (_keybindsDirtyLabel.MaximumSize.Width != w) { _keybindsDirtyLabel.MaximumSize = new Size(w, 0); }
+                }
+            }
+            finally
+            {
+                page.ResumeLayout(false);
+            }
+
+            // The help text last, on its own: an AutoSize label takes its new height from the page's layout. A line more or
+            // less moves the button row, the tick box under it — and, through the notice stack, the rest — by that line.
+            int before = help.Height;
+            int helpMax = Math.Max(L(200), Math.Min(_keybindsHelpNaturalMax, right - KeybindBaseLeft(help)));
+            if (help.MaximumSize.Width != helpMax) { help.MaximumSize = new Size(helpMax, 0); }
+            int dh = help.Height - before;
+            if (dh != 0)
+            {
+                foreach (Control c in new Control[] { _keybindsSaveBtn, _keybindsResetBtn, _keybindsStepCaption, _intervalStepNum,
+                                                      _keybindsDirtyLabel, _extraShiftCtrlCheck })
+                {
+                    if (c == null || c.IsDisposed) { continue; }
+                    if (_autoFitBaseTop.TryGetValue(c, out int top)) { _autoFitBaseTop[c] = top + dh; }
+                    c.Top += dh;
+                }
+            }
+            Utils.Logger.Debug("[layout] the Keybinds column is fitted to a page " + squeeze + " px narrower than designed ("
+                               + avail + " px of room" + (dh != 0 ? ", the help text " + (dh > 0 ? "a line longer" : "a line shorter") : "") + ").");
+            // The notices' heights follow their widths, and the table follows the stack; then the scroll range follows the widths.
+            RelayoutKeybindNotices();
+            page.PerformLayout();
+            return true;
         }
 
         private void LoadKeybindsIntoUi()

@@ -2,6 +2,53 @@
 
 All notable changes to Tempo. Newest first. Per-release notes are also in the `release-notes/` folder and on the [Releases page](https://github.com/justcamop555-pixel/Tempo/releases).
 
+### 1.0.331
+
+#### Scrolling
+- **Press the mouse wheel to autoscroll,** as in a browser, on anything in Tempo that scrolls: the pages, lists, text boxes, Live debug and dialogs. A mark shows where you pressed. Move the pointer away from it and the page scrolls by itself, faster the further you go, and sideways too where the page scrolls sideways. Press and release, then click to stop (pressing or turning the wheel, or any key, stops it as well); or hold the wheel, move, and let go. It also stops when you switch tabs or another app comes in front. A clicker or a macro set to the middle button never starts it, a key field that is listening still takes the middle button, and the middle button stays hold-to-click's when that's its trigger. On by default: Settings › Window › "Press the mouse wheel to autoscroll". Live debug shows the last autoscroll and how its steps went.
+- **Scroll bars are smoother.** A step of a scroll-bar drag takes about 3 ms instead of 10 to 21 (150 to 230 steps a second instead of 42 to 85), an arrow click about 6 ms instead of 10, and a click on the track less too. Statistics repaints about 4 parts of its page at each step instead of 21, and the macro list draws a step in under 3 ms instead of 14. Live debug's "Scrolling:" line says where a step's time goes.
+- **No more dead spots for the wheel.** Over "Saved macros" and the captions transcript, the wheel did nothing once they were at their end. The page under them scrolls on now (a scan of every page found 186 such spots; there are none left). Ctrl+wheel over a list at its end no longer scrolls the page, and a turn handed on to the page keeps the keys you hold.
+- **Keybinds at 200 % on a 1920-pixel screen** ran 17 to 34 pixels past the window's edge and scrolled sideways once the window was at its smallest. Its texts and pickers now fit the width there, and take their room back when the window grows.
+
+#### Roblox and accounts
+- **Crashes that went unnoticed are caught now.** With "Bring back a client that crashes or freezes" on, a client counts as crashed when:
+  - its game window has been gone for 20 seconds while the process stays;
+  - Roblox's crash message is on the screen (from the client, Roblox's crash handler or Windows' error reporting);
+  - a message nobody answers sits on it for a minute while nobody is at the PC (with you there, Tempo tells you instead);
+  - it stays frozen: a minute without a break, or 3 minutes on and off.
+
+  Tempo closes it and brings the account back into the game it was in. It also pairs each client with Roblox's crash handler log, and says so when Windows reset the graphics driver under Roblox ("updating your graphics driver often fixes this").
+- **A client that closes while nobody has used the PC for a minute** is told ("… was closed while nobody was at the PC") and brought back. Who was at the PC is judged at the moment it closed, not when a slow client finally ends.
+- **A game you close yourself stays closed:**
+  - when Roblox puts up a crash message on its way out of a game you left;
+  - when you end a client in Task Manager after a freeze Roblox came through. What Roblox's crash handler caught during the freeze counted as a crash for 3 minutes, so the game was put back. That report no longer counts once the client has answered for 20 seconds;
+  - when Tempo closed it: Tempo's own closes are told apart by the process and its start time, as Windows hands a freed process number on within seconds.
+- **When a bring-back fails,** Tempo tries again later (after 15 seconds, then less and less often for about an hour), and its notice says why: "Roblox is busy right now", "Roblox didn't start for … just now" or "Roblox can't be reached right now". A crash on Roblox's home screen says so, an expired session has its own notice, and nothing is brought back while Windows shuts down.
+- **With several clients,** the status line and the tray count the clients with a problem ("… with a problem", in the warning colour) apart from the connected ones.
+- After Roblox was restarted for "Run several accounts at once", its message came up while the restart still counted as running, and the crash guard stood still until somebody clicked OK. It no longer waits.
+- **Unlocking the vault** holds the window for about 240 ms instead of 350: the account list is made ahead while the vault is locked, and the browsers and colour emoji load beside the key work.
+- Smoother play no longer watches the foreground window while the account manager is off, and turning the manager off gives eased clients their normal priority back.
+- Roblox's crashes are watched only with the account manager on, as before: with it off, Tempo watches no Roblox at all.
+
+#### Settings
+- **Six switches take effect the moment you change them.** They waited for Save (with "Minimise to tray instead of closing" just ticked, ✕ still quit Tempo): "Hide window to tray when clicking starts", "Minimise to tray instead of closing", "Sleep in tray (pause hotkeys & cursor trail)", "Allow Escape key as emergency stop", "Confirm before exit while running" and "Minimise window during macro record & playback".
+- **"Record session history and statistics" is saved now.** It never was, so it came back on at every start, and with it off, sessions and macro plays were counted anyway.
+- "Launch Tempo when I sign in to Windows" takes effect when you change it. Turning on "Check that Tempo hasn't been tampered with" checks at once. With "Write a log file to disk" off, the first lines of a start are no longer written either.
+- Tray sleep: every start logged "woke up" and registered every hotkey a second time. Turning the switch off while Tempo sleeps wakes it at once.
+- **Loading a profile** applies its window settings at once: always on top, the window's opacity, the clicking indicator and the tray menu's items.
+
+#### Taskbar and look
+- **The taskbar button keeps the logo you chose.** Windows could learn Tempo's taskbar identity and go on showing the old picture on its button after a logo change. Each logo now has its own identity on the taskbar, with its picture as the button's icon, so a change shows at once and stays. An animated logo still plays on the button, and a Tempo pinned to the taskbar stays pinned. Live debug shows the taskbar button and the shortcuts' logo.
+- **Picture backdrops stay clean.** Old edges were left behind when Tempo scrolled a page by itself (the settings search, a section opened with its button, a restored scroll), when the window was resized, and on an animated backdrop's frames, and the sidebar rows kept the old picture behind them. A picture with see-through parts shows the theme colour through them.
+- **Thin lines along the top and left edges** of buttons, drop-downs, spinners, the macro list's rows and the safety note are gone: they were other controls' pixels showing through.
+- Buttons on a turned-off feature's cover and on a tab window's strip draw over the backdrop, and the cover is repainted with it.
+- The profile cards and the row above them are centred as one block.
+
+#### Live debug and reliability
+- **Live debug** has right-click menus on its stats and log, Alt+↓ and Alt+↑ jump from problem to problem, and the menus' shortcut labels follow your language. It holds still while you drag one of its scroll bars.
+- **The responsiveness monitor** no longer reports a hold or a stall when the PC slept, while Windows ends the session, or for a message that was handled before the last answer. A hold that a wake ended is judged from when it really began.
+- Autoscroll stays out of the way while a menu is open, so the press closes the menu as it should.
+
 ### 1.0.330
 
 #### Roblox and accounts

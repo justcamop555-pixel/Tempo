@@ -732,6 +732,11 @@ namespace AutoClicker.UI
             _log.BringToFront();
             _statsSideways = new SidewaysWheel(_stats);
             _logSideways = new SidewaysWheel(_log);
+            // Named, so Live debug's own lines say which pane a scroll or a hold was in ("a text (RichTextBox liveDebugLog)").
+            _log.Name = "liveDebugLog";
+            _stats.Name = "liveDebugStats";
+            // Round 67: a right-click menu on both panes — there was none at all, not even Copy.
+            BuildPaneMenus(theme);
 
             // Top to bottom: stats, the splitter that resizes them, the colour legend, the event
             // log, the control strip. Docking goes by z-order, back to front, and the legend — the
@@ -787,6 +792,8 @@ namespace AutoClicker.UI
                 try { _filterDebounce?.Stop(); _filterDebounce?.Dispose(); _filterDebounce = null; } catch { }
                 try { _tips.Dispose(); } catch { }
                 try { _filterTip?.Dispose(); _filterTip = null; } catch { }
+                DisposeMenu(ref _logMenu);
+                DisposeMenu(ref _statsMenu);
                 foreach (System.Windows.Forms.Timer flash in _flashTimers.Values)
                 {
                     try { flash.Stop(); flash.Dispose(); } catch { }
@@ -1279,6 +1286,9 @@ namespace AutoClicker.UI
             {
                 if (_stats == null || _stats.IsDisposed || !_stats.IsHandleCreated) { return false; }
                 if (_stats.ContainsFocus && _stats.SelectionLength > 0) { return true; }
+                // A drag that began in the pane holds the mouse there (its thumb, its arrows, a selection), wherever the pointer
+                // has gone since — off the bar's side, below the window (round 69: the bounds alone let a rebuild in mid-drag).
+                if (_stats.Capture) { return true; }
                 // Mid-drag the selection can still be empty: the button is down over the pane — its text or its scroll
                 // bar. The bounds, as the log's check has it: the client area left out the bar, so the stats were
                 // rebuilt under a thumb being dragged, and every rebuild put the view back where the drag began.
@@ -1560,6 +1570,8 @@ namespace AutoClicker.UI
                 // [stall] is the window-freeze watch (UI/UiStallWatch): "the window did not respond for 2.4 s",
                 // with what was running. It sits with [perf]: the same question, how long things take.
                 ["stall"] = LineKind.System,
+                // [scroll] is the wheel's autoscroll (UI/WheelAutoScroll.cs, round 67): started on what, ended by what. Debug only.
+                ["scroll"] = LineKind.System,
                 ["Debug"] = LineKind.System,
                 // [Session] is Windows locked and unlocked (nothing can press a key while it is locked), [Power] the PC
                 // going to sleep and waking — both written at Info and both plain until round 66, the only uncoloured
@@ -1852,6 +1864,291 @@ namespace AutoClicker.UI
             catch { }
         }
 
+        // ── The panes' right-click menus (round 67) ──────────────────────────────────────────────────────────────────────
+        //
+        // Neither pane had a menu: a right-click did nothing at all, not even Copy, in the window whose job is getting text out
+        // to a bug report. Now the event log's menu copies the line under the pointer, steps to the next or the previous problem
+        // (the warnings and errors, wherever they are in thousands of lines — without filtering away what came around them),
+        // shows only the subsystem of that line or hides it, filters by the words selected, and goes back to the newest lines.
+        // The stats' menu copies the section under the pointer whole (its heading and its detail lines), or jumps to a section.
+        // Built afresh as each opens, for the line it opened on; opened from the keyboard (the menu key, Shift+F10) they act on
+        // the caret's line.
+
+        private ContextMenuStrip _logMenu, _statsMenu;
+        private Point _menuAt;          // where the right button went down over a pane (its client point)
+        private bool _menuByMouse;
+
+        private void BuildPaneMenus(Theme theme)
+        {
+            _logMenu = MakePaneMenu(theme, _log, FillLogMenu);
+            _statsMenu = MakePaneMenu(theme, _stats, FillStatsMenu);
+        }
+
+        private ContextMenuStrip MakePaneMenu(Theme theme, RichTextBox pane, Action<ContextMenuStrip> fill)
+        {
+            var menu = new ContextMenuStrip { ShowImageMargin = false };
+            ThemeManager.ThemeMenu(menu, theme);
+            try { MenuOpenAnimation.Attach(menu); } catch (Exception ex) { Utils.Logger.Swallow("DebugForm.menuAnimation", ex); }
+            menu.Opening += (s, e) =>
+            {
+                try
+                {
+                    // Last time's items go, and with them any submenu's window.
+                    var old = new ToolStripItem[menu.Items.Count];
+                    menu.Items.CopyTo(old, 0);
+                    menu.Items.Clear();
+                    foreach (ToolStripItem item in old) { item.Dispose(); }
+                    fill(menu);
+                    e.Cancel = menu.Items.Count == 0;
+                }
+                catch (Exception ex)
+                {
+                    Utils.Logger.Swallow("DebugForm.paneMenu", ex);
+                    e.Cancel = true;
+                }
+            };
+            // Cleared as it closes, after its click has run (a click comes before Closed): the next opening starts again from the
+            // pointer, or the caret.
+            menu.Closed += (s, e) => _menuByMouse = false;
+            pane.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right) { return; }
+                _menuAt = e.Location;
+                _menuByMouse = true;
+            };
+            pane.ContextMenuStrip = menu;
+            return menu;
+        }
+
+        private static void DisposeMenu(ref ContextMenuStrip menu)
+        {
+            if (menu == null) { return; }
+            try
+            {
+                // The renderer holds a timer; the getter hands back the SHARED default one when none was set — never disposed.
+                ThemedMenuRenderer own = menu.RenderMode == ToolStripRenderMode.Custom ? menu.Renderer as ThemedMenuRenderer : null;
+                menu.Dispose();
+                own?.Dispose();
+            }
+            catch { }
+            menu = null;
+        }
+
+        /// <summary>The line the menu is about: under the pointer when the right button opened it, else the caret's. -1: none.</summary>
+        private int MenuLine(RichTextBox pane)
+        {
+            try
+            {
+                int at = _menuByMouse && pane.ClientRectangle.Contains(_menuAt)
+                    ? pane.GetCharIndexFromPosition(_menuAt)
+                    : pane.SelectionStart;
+                return pane.TextLength == 0 ? -1 : pane.GetLineFromCharIndex(Math.Max(0, Math.Min(pane.TextLength, at)));
+            }
+            catch { return -1; }
+        }
+
+        private static string LineText(RichTextBox pane, int line)
+        {
+            if (line < 0) { return null; }
+            string[] lines = pane.Lines;
+            return line < lines.Length ? lines[line] : null;
+        }
+
+        private static ToolStripMenuItem Item(string text, Action onClick, bool enabled = true, string keys = null)
+        {
+            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { Enabled = enabled };
+            if (keys != null) { item.ShortcutKeyDisplayString = keys; }
+            item.Click += (s, e) =>
+            {
+                try { onClick(); }
+                catch (Exception ex) { Utils.Logger.Swallow("DebugForm.menuItem", ex); }
+            };
+            return item;
+        }
+
+        private void FillLogMenu(ContextMenuStrip menu)
+        {
+            int line = MenuLine(_log);
+            string text = LineText(_log, line);
+            bool selected = _log.SelectionLength > 0;
+            menu.Items.Add(Item(Utils.Localization.T("Copy"), () => CopyToClipboard(_log.SelectedText), selected, Utils.Localization.T("Ctrl") + "+C"));
+            menu.Items.Add(Item(Utils.Localization.T("Copy this line"), () => CopyToClipboard(text), !string.IsNullOrEmpty(text)));
+            menu.Items.Add(Item(Utils.Localization.T("Select all"), () => _log.SelectAll(), _log.TextLength > 0, Utils.Localization.T("Ctrl") + "+A"));
+
+            menu.Items.Add(new ToolStripSeparator());
+            bool problems = CountProblems() > 0;
+            menu.Items.Add(Item(Utils.Localization.T("Next problem ↓"), () => JumpToProblem(true, line), problems, "Alt+↓"));
+            menu.Items.Add(Item(Utils.Localization.T("Previous problem ↑"), () => JumpToProblem(false, line), problems, "Alt+↑"));
+
+            // The line's subsystem: only it, or everything but it.
+            string tag = string.IsNullOrEmpty(text) ? null : TagOf(text);
+            if (!string.IsNullOrEmpty(tag))
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                string term = TagTerm(tag);
+                menu.Items.Add(Item(Utils.Localization.F("Show only [{0}] lines", tag), () => FilterTo(term)));
+                menu.Items.Add(Item(Utils.Localization.F("Hide [{0}] lines", tag), () => FilterTo(Join(_filter.Text, "-" + term))));
+            }
+
+            // The words selected, as the filter: one line of them, and not too long to be a search.
+            string words = selected ? _log.SelectedText.Trim() : "";
+            bool oneLine = words.Length > 0 && words.Length <= 80 && words.IndexOf('\n') < 0 && words.IndexOf('\r') < 0;
+            if (oneLine || _filter.TextLength > 0)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                if (oneLine)
+                {
+                    string shown = words.Length > 40 ? words.Substring(0, 39) + "…" : words;
+                    menu.Items.Add(Item(Utils.Localization.F("Filter by “{0}”", shown),
+                        () => FilterTo(words.IndexOf(' ') >= 0 ? "\"" + words.Replace("\"", "") + "\"" : words.Replace("\"", ""))));
+                }
+                if (_filter.TextLength > 0) { menu.Items.Add(Item(Utils.Localization.T("Clear the filter"), () => FilterTo(""))); }
+            }
+
+            if (!FollowingTail())
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                // The key names as the keyboard and every other Tempo hotkey show them ("Strg+Ende" in German) — round 71.
+                menu.Items.Add(Item(Utils.Localization.T("Jump to the newest ↓"), JumpToNewest, true, Utils.Localization.T("Ctrl") + "+" + Utils.Localization.T("End")));
+            }
+        }
+
+        private void FillStatsMenu(ContextMenuStrip menu)
+        {
+            int line = MenuLine(_stats);
+            menu.Items.Add(Item(Utils.Localization.T("Copy"), () => CopyToClipboard(_stats.SelectedText), _stats.SelectionLength > 0, Utils.Localization.T("Ctrl") + "+C"));
+            string section = SectionAt(line, out string heading);
+            menu.Items.Add(Item(heading != null ? Utils.Localization.T("Copy this section") + "  (" + heading + ")" : Utils.Localization.T("Copy this section"),
+                                () => CopyToClipboard(section), section != null));
+            menu.Items.Add(Item(Utils.Localization.T("Select all"), () => _stats.SelectAll(), _stats.TextLength > 0, Utils.Localization.T("Ctrl") + "+A"));
+
+            // The sections, as the strip's picker lists them.
+            if (_sectionPicker != null && _sectionPicker.Items.Count > 1)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                var go = new ToolStripMenuItem(Utils.Localization.T("Go to section…"));
+                for (int i = 1; i < _sectionPicker.Items.Count; i++)
+                {
+                    string name = _sectionPicker.Items[i] as string;
+                    if (string.IsNullOrEmpty(name)) { continue; }
+                    go.DropDownItems.Add(Item(name, () => ScrollStatsTo(name)));
+                }
+                // A submenu is a drop-down of its own, in the system's style unless it is handed the menu's own look.
+                try
+                {
+                    go.DropDown.Renderer = menu.Renderer;
+                    go.DropDown.BackColor = menu.BackColor;
+                    go.DropDown.ForeColor = menu.ForeColor;
+                    if (go.DropDown is ToolStripDropDownMenu dd) { dd.ShowImageMargin = false; }
+                }
+                catch (Exception ex) { Utils.Logger.Swallow("DebugForm.sectionsMenu", ex); }
+                menu.Items.Add(go);
+            }
+        }
+
+        /// <summary>
+        /// The stats section the line <paramref name="line"/> is in: its heading's line and every line after it up to the next
+        /// heading, as shown; null when the line is above the first heading.
+        /// </summary>
+        private string SectionAt(int line, out string heading)
+        {
+            heading = null;
+            System.Collections.Generic.List<string> lines = _statsLines;
+            if (line < 0 || lines == null || lines.Count == 0) { return null; }
+            int start = -1;
+            for (int i = Math.Min(line, lines.Count - 1); i >= 0; i--)
+            {
+                var m = HeadingRx.Match(lines[i]);
+                if (m.Success) { start = i; heading = m.Groups[1].Value; break; }
+            }
+            if (start < 0) { return null; }
+            var sb = new StringBuilder();
+            for (int i = start; i < lines.Count; i++)
+            {
+                if (i > start && HeadingRx.IsMatch(lines[i])) { break; }
+                sb.AppendLine(lines[i]);
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>"tag:Roblox", or tag:"2nd cursor" when the tag holds a space (the filter's quoting).</summary>
+        private static string TagTerm(string tag) => tag.IndexOf(' ') >= 0 ? "tag:\"" + tag + "\"" : "tag:" + tag;
+
+        private static string Join(string query, string term)
+        {
+            query = (query ?? "").Trim();
+            return query.Length == 0 ? term : query + " " + term;
+        }
+
+        /// <summary>Puts <paramref name="query"/> in the filter box and shows what it lets through, at once.</summary>
+        private void FilterTo(string query)
+        {
+            _filter.Text = query ?? "";
+            // Setting the text started the box's countdown; this rebuild does its job now.
+            _filterDebounce?.Stop();
+            _parsedFilter = Utils.LogFilter.Parse(_filter.Text);
+            ReloadFromRing();
+        }
+
+        private void CopyToClipboard(string text)
+        {
+            if (string.IsNullOrEmpty(text)) { return; }
+            try { Clipboard.SetText(text); }
+            catch (Exception ex)
+            {
+                // As Copy's button: the clipboard can be held by another app, and failing quietly is the worst way here.
+                Utils.Logger.Warn("[Debug] clipboard copy failed: " + ex.Message);
+                MessageBox.Show(this,
+                    Utils.Localization.F("Couldn't copy to the clipboard — another app may be holding it.\n\n"
+                        + "Use Save… instead.\n\n{0}", ex.Message),
+                    "Tempo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>The warnings and errors in the view now.</summary>
+        private int CountProblems()
+        {
+            int n = 0;
+            foreach (string l in _log.Lines) { if (IsProblem(l)) { n++; } }
+            return n;
+        }
+
+        /// <summary>
+        /// Selects the next (or previous) warning or error in the view after (before) <paramref name="from"/> — the caret's line
+        /// when -1 — and brings it a few lines below the top, wrapping round at either end. False: none in the view.
+        /// </summary>
+        private bool JumpToProblem(bool forward, int from = -1)
+        {
+            string[] lines = _log.Lines;
+            int n = lines.Length;
+            if (n == 0) { return false; }
+            if (from < 0) { from = _log.GetLineFromCharIndex(_log.SelectionStart); }
+            from = Math.Max(0, Math.Min(n - 1, from));
+            for (int step = 1; step <= n; step++)
+            {
+                int i = forward ? (from + step) % n : ((from - step) % n + n) % n;
+                if (!IsProblem(lines[i])) { continue; }
+                int start = _log.GetFirstCharIndexFromLine(i);
+                if (start < 0) { return false; }
+                // Placed while frozen, then shown once (round 56: a scroll after the thaw is a frame on the screen).
+                SetRedraw(false);
+                try
+                {
+                    _log.Select(start, lines[i].Length);
+                    // A few lines of what led up to it above it, rather than wherever the selection left the view; and its start in
+                    // view, for a reader scrolled sideways.
+                    int first = (int)SendMessage(_log.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+                    SendMessage(_log.Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)(Math.Max(0, i - 3) - first));
+                    if (TryGetScrollPos(_log, out Point now) && now.X != 0) { SetScrollPos(_log, new Point(0, now.Y)); }
+                }
+                finally { SetRedraw(true); }
+                _log.Invalidate();
+                _log.Focus();
+                return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// True when the view is scrolled to (or near) the newest lines. Reading
         /// OLDER lines means the user scrolled UP — new lines must not yank the
@@ -2121,6 +2418,8 @@ namespace AutoClicker.UI
             try
             {
                 if (_log == null || _log.IsDisposed || !_log.IsHandleCreated || _log.Parent == null) { return false; }
+                // A drag that began in the log holds the mouse there, wherever the pointer is now (round 69; see StatsSelectionInProgress).
+                if (_log.Capture) { return true; }
                 return (Control.MouseButtons & MouseButtons.Left) != 0
                        && _log.Parent.RectangleToScreen(_log.Bounds).Contains(Control.MousePosition);
             }
@@ -2476,6 +2775,8 @@ namespace AutoClicker.UI
             + Environment.NewLine
             + Utils.Localization.T("F3 jumps to the next match, Shift+F3 the previous one.")
             + Environment.NewLine
+            + Utils.Localization.T("Alt+↓ and Alt+↑ go to the next and the previous warning or error.")
+            + Environment.NewLine
             + Utils.Localization.T("Esc clears the filter.");
 
         /// <summary>
@@ -2495,6 +2796,13 @@ namespace AutoClicker.UI
             if (keyData == (Keys.Control | Keys.F))
             {
                 try { _filter.Focus(); _filter.SelectAll(); } catch { }
+                return true;
+            }
+            // Round 67: Alt+↓ / Alt+↑ step through the warnings and errors in the view (the log's menu has them too) — not F8,
+            // which is one of Tempo's own hotkeys out of the box and never reaches a window. A combo box keeps Alt+↓ (it opens it).
+            if ((keyData == (Keys.Alt | Keys.Down) || keyData == (Keys.Alt | Keys.Up)) && !(ActiveControl is ComboBox))
+            {
+                try { JumpToProblem(keyData == (Keys.Alt | Keys.Down)); } catch (Exception ex) { Utils.Logger.Swallow("DebugForm.problemKey", ex); }
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);

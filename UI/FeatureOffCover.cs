@@ -44,6 +44,11 @@ namespace AutoClicker.UI
             TabStop = false;
             _button = UiFactory.Button("", 0, 0, 160, 34);
             _button.TabIndex = 0;
+            // Round 71: its rounded corners stand on the card (Surface), not on the cover's own colour (Background).
+            if (_button is RoundedButton rounded)
+            {
+                rounded.BackdropPainter = (g, c) => g.Clear(_theme != null ? _theme.Surface : BackColor);
+            }
             _button.Click += (s, e) => TurnOnClicked?.Invoke(this, EventArgs.Empty);
             Controls.Add(_button);
         }

@@ -480,7 +480,10 @@ namespace AutoClicker.UI
         /// once, and the area is live under the picture. Where nothing can play (animations off in Windows, the window not
         /// on screen, a tab switch's picture already up) the change is simply made.
         /// </summary>
-        private void FadeChange(Control area, Action change, double durationMs = 220)
+        /// <param name="leaveAtOnce">For a change that takes a while to make (round 70: the account list, after the vault's
+        /// password): what is there now starts to dim at once, on the curtain's own thread, and goes on while the change is
+        /// made — as the page being left does in a tab switch. Without it the picture stood still all that time.</param>
+        private void FadeChange(Control area, Action change, double durationMs = 220, bool leaveAtOnce = false)
         {
             bool covered = false;
             try
@@ -490,6 +493,10 @@ namespace AutoClicker.UI
                 {
                     EnsureChangeCurtain();
                     covered = _changeCurtain.Cover(area, this);
+                    if (covered && leaveAtOnce)
+                    {
+                        _changeCurtain.BeginLeave(0, _theme?.Background ?? area.BackColor, this, _theme?.AccentText);
+                    }
                 }
             }
             catch (Exception ex) { Logger.Swallow("FadeChange.cover", ex); }
@@ -3062,6 +3069,18 @@ namespace AutoClicker.UI
             // while doing nothing. It refuses to target Tempo's own windows instead,
             // at the point where the message is posted (see SecondCursorController).
             Application.AddMessageFilter(_selfClickGuard);
+            // Round 67: a press of the mouse wheel autoscrolls whatever scrolls under it (UI/WheelAutoScroll.cs). Its filter goes on
+            // after the guard's, so a run's own clicks are dropped before it could see them.
+            WheelAutoScroll.IsOn = () => _settings == null || _settings.WheelAutoScroll;
+            // Round 71: hold-to-click's trigger on the middle button is polled, so its press reaches the window: it is the
+            // clicker's, not an autoscroll's.
+            WheelAutoScroll.MiddleIsTaken = () =>
+            {
+                if (_settings == null || GetSelectedMode() != ClickMode.HoldToClick) { return false; }
+                Models.HotkeyBinding trigger = _settings.GetBinding(HotkeyAction.ToggleStartStop);
+                return trigger?.Hotkey != null && trigger.Hotkey.MouseButton == Models.HotkeyMouseButton.Middle;
+            };
+            WheelAutoScroll.Install();
             // The clicker's background clicks are posted too, so the same setting is applied where they are aimed:
             // a point one of Tempo's windows covers is clicked through to the window under it.
             Engine.InputSimulator.SkipOwnWindows = () => _settings == null || _settings.IgnoreOwnWindowWhileRunning;
@@ -5693,6 +5712,8 @@ namespace AutoClicker.UI
                     sb.AppendLine();
                     string scroll = BackdropTabPage.LastScrollSummary();
                     sb.Append("Scrolling: ").Append(scroll ?? "no page scrolled yet").AppendLine();
+                    // Round 67: the wheel's press — on or off, how often, the last one (what, how long, how far, how fast, what ended it).
+                    sb.Append("  Autoscroll (a press of the wheel): ").Append(WheelAutoScroll.Describe()).AppendLine();
                     // Tempo's own scroll bars (UI/ScrollSkin.cs) and the audit that keeps each where Windows' bar is, in the main
                     // window and in Live debug (round 56, "fix scrollbar for live debug"): how many, and what was put right.
                     ScrollSkins.Count(out int barSkins, out int barsShown);
@@ -5774,6 +5795,9 @@ namespace AutoClicker.UI
                         }
                     }
                     sb.AppendLine();
+                    // Where Windows draws it: the taskbar button (its ID and picture) and the shortcuts/notifications.
+                    sb.Append("  Taskbar button: ").Append(Utils.TaskbarIdentity.Describe()).AppendLine();
+                    sb.Append("  Shortcuts and notifications: ").Append(Utils.ShellLogo.Status).AppendLine();
                 }
                 catch (Exception lex)
                 {
@@ -7374,6 +7398,8 @@ namespace AutoClicker.UI
                     // by the pages' warm-up anyway, after the first show.)
                     _trayPrepQueue = new System.Collections.Generic.Queue<Control>();
                     foreach (Control top in Controls) { _trayPrepQueue.Enqueue(top); }
+                    Control waiting = AccountListAhead();   // round 70: what the vault's password will bring, for a start on Accounts
+                    if (waiting != null && ReferenceEquals(_tabs.SelectedTab, _accountsPage)) { _trayPrepQueue.Enqueue(waiting); }
                 }
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 _trayPrepBusy.Start();
@@ -7456,6 +7482,8 @@ namespace AutoClicker.UI
                             if (next == null || next.IsDisposed) { continue; }
                             _trayPrepQueue = new System.Collections.Generic.Queue<Control>();
                             _trayPrepQueue.Enqueue(next);
+                            Control waiting = ReferenceEquals(next, _accountsPage) ? AccountListAhead() : null;
+                            if (waiting != null) { _trayPrepQueue.Enqueue(waiting); }
                         }
                         if (_trayPrepQueue == null) { break; }   // every page done
                     }
@@ -7786,11 +7814,12 @@ namespace AutoClicker.UI
             return null;
         }
 
-        /// <summary>The page a control is on (the warm-up's queues are per page).</summary>
-        private static TabPage PageOfWarm(Control c)
+        /// <summary>The page a control is on (the warm-up's queues are per page) — the Accounts page for what will come onto it (the
+        /// account list, while the vault is locked: round 70).</summary>
+        private TabPage PageOfWarm(Control c)
         {
             for (Control p = c; p != null; p = p.Parent) { if (p is TabPage tp) { return tp; } }
-            return null;
+            return _accountsPage;
         }
 
         /// <summary>
@@ -7936,6 +7965,11 @@ namespace AutoClicker.UI
             {
                 q = new System.Collections.Generic.Queue<Control>();
                 q.Enqueue(page);
+                // Round 70: the account list isn't on its page while the vault is locked, so nothing here made it: it was made,
+                // all 61 windows of it, in the moment the password was accepted (the user's log, 2026-12-16: the window held for
+                // 352 ms there). Its windows can be made all the same — Windows Forms keeps them parked until it goes on the page.
+                Control waiting = ReferenceEquals(page, _accountsPage) ? AccountListAhead() : null;
+                if (waiting != null) { q.Enqueue(waiting); }
                 _pageWarmQueues[page] = q;
             }
             return q;
@@ -9268,7 +9302,8 @@ namespace AutoClicker.UI
         {
             if (_theme == null) { g.Clear(row.BackColor); return; }
             int dim = _settings != null ? _settings.BackgroundDim : 55;
-            if (!WindowBackdrop.Paint(g, row, _fullBgImage, dim, _theme.Background))
+            // Out of the rail's own slice, so a row always shows the picture — and the frame of it — the rail shows round it (round 70).
+            if (!WindowBackdrop.PaintPart(g, row, _sidebar, _fullBgImage, dim, _theme.Background))
             {
                 g.Clear(RailColor);
             }
@@ -9772,6 +9807,12 @@ namespace AutoClicker.UI
             {
                 return;
             }
+            // Keybinds' fixed-width column — the widest of any page — is fitted to a page narrower than designed first (round
+            // 69, FitKeybindsWidth), so what follows centres the widths it will have. Its own check says whether this is that page.
+            if (!_centeringBusy) { FitKeybindsWidth(page); }
+            // Round 70: the Profiles page's cards are centred with the rest of it, from places worked out for this width (its own check
+            // says whether this is that page).
+            int cardsRight = _centeringBusy ? 0 : NoteProfileGrid(page);
             bool fullScreen = _isFullScreen && inMainWindow;
 
             int minLeft = int.MaxValue;
@@ -9793,6 +9834,12 @@ namespace AutoClicker.UI
             if (minLeft == int.MaxValue)
             {
                 return;
+            }
+            // As wide as the whole library's cards would be, whatever a search is hiding: the page must not move as you type in it.
+            if (cardsRight > 0)
+            {
+                maxRight = Math.Max(maxRight, cardsRight);
+                shownRight = Math.Max(shownRight, cardsRight);
             }
 
             // Use the page's own client width — that is the exact width AutoScroll
@@ -10694,6 +10741,7 @@ namespace AutoClicker.UI
             }
             _traySleepSignature = signature;
 
+            bool wasAsleep = _traySleepActive;   // before it is overwritten: only a real wake re-registers and says so
             _traySleepActive = shouldSleep;
             try
             {
@@ -10718,10 +10766,15 @@ namespace AutoClicker.UI
                 }
                 else
                 {
-                    ApplyHotkeysFromSettings();
+                    // Round 71: the first look at start-up found "awake" against an empty signature and took this branch too —
+                    // every run's log said "woke up" though Tempo never slept, and every hotkey was registered a second time.
+                    if (wasAsleep)
+                    {
+                        ApplyHotkeysFromSettings();
+                        Utils.Logger.Info("[Tray] sleep: woke up, hotkeys re-registered.");
+                    }
                     ApplyCursorTrail(_settings.CursorTrailEnabled);
                     UpdateTrayTooltip();
-                    Utils.Logger.Info("[Tray] sleep: woke up, hotkeys re-registered.");
                 }
             }
             catch
@@ -10835,7 +10888,10 @@ namespace AutoClicker.UI
                 _footerGif.SetSharedBackdrop(img, dim);
                 _footerGif.Visible = img != null;   // the bottom band only exists with a backdrop
             }
-            _sidebar?.Invalidate();
+            // Its rows too: windows of their own, the rail alone repainted left them as they were — solid boxes over a new
+            // wallpaper, or its old picture behind each tab's name, until the pointer touched them (round 70; ApplyBackgroundDim
+            // has done it since the same was found there).
+            _sidebar?.Invalidate(true);
 
             if (_tabs != null)
             {
@@ -11065,7 +11121,8 @@ namespace AutoClicker.UI
             WindowBackdrop.InvalidateCache();
             _header?.Invalidate();
             if (_footerGif != null && _footerGif.Visible) { _footerGif.Invalidate(); }
-            _sidebar?.Invalidate();
+            // With its rows: each kept the frame it was last painted over while the rail went on playing around it (round 70).
+            _sidebar?.Invalidate(true);
             (_tabs?.SelectedTab as BackdropTabPage)?.InvalidateBackdrop();
             // Same frame in the detached Accounts window, so the two never drift apart.
             InvalidateAccountsWindowBackdrop();
@@ -11813,9 +11870,13 @@ namespace AutoClicker.UI
                     _trayIcon.Icon = newIcon;
                 }
 
-                // The taskbar button, the Start menu and Windows' notifications take Tempo's picture from its shortcuts,
-                // not from this window: they get the new logo there (off the UI thread).
+                // The Start menu, taskbar pins and Windows' notifications take Tempo's picture from its shortcuts, not
+                // from this window: they get the new logo there (off the UI thread).
                 Utils.ShellLogo.SyncSoon("logo changed");
+
+                // The taskbar button: a new logo is a new taskbar ID (one Windows has never tied to a picture of its own),
+                // and every window moves to it — the button then wears the new logo at once (round 68).
+                Utils.TaskbarIdentity.RefreshSoon("logo changed");
 
                 Utils.Logger.Info("[Icon] app icon refreshed after a logo change.");
             }
@@ -17463,7 +17524,12 @@ namespace AutoClicker.UI
 
         private void ApplyHotkeysFromSettings()
         {
-            ApplyHotkeysFromSettings(false);
+            // Round 71: whatever re-binds the hotkeys while Tempo sleeps in the tray — a profile picked from the tray
+            // menu, the click mode it brings, its own keybinds — keeps the sleeping set. The full set used to come back
+            // while Tempo still counted itself asleep (its sleep signature unchanged), so it never slept again and a
+            // stray start key went straight through with no "woke up". Waking stays UpdateTraySleepState's job: it
+            // clears _traySleepActive before it calls this.
+            ApplyHotkeysFromSettings(_traySleepActive);
         }
 
         /// <summary>
@@ -18213,7 +18279,9 @@ namespace AutoClicker.UI
             // transition, so the hold-mode poll timer cannot inflate it.
             if (!wasRunning && _engine.IsRunning)
             {
-                _settings.LifetimeSessions++;
+                // Round 71: only while "Record session history and statistics" is on — with it off the count went on
+                // rising (the Statistics tab's lifetime card) though the switch promises the totals stop changing.
+                if (_settings.RecordSessionHistory) { _settings.LifetimeSessions++; }
                 _runStartClicks = _statistics.TotalClicks;
                 _runCompletedHandled = false;
 
@@ -20274,10 +20342,13 @@ HookSystemEvents();
                 if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
                 {
                     _sleptAtUtc = DateTime.UtcNow;
+                    // Round 67: the window held by the sleep (or by the wake) is no hold anyone sat through.
+                    UiStallWatch.NotePower(resume: false);
                     Utils.Logger.Info("[Power] the PC is going to sleep.");
                 }
                 else if (e.Mode == Microsoft.Win32.PowerModes.Resume)
                 {
+                    UiStallWatch.NotePower(resume: true);
                     Utils.Logger.Info("[Power] the PC woke up" + (_sleptAtUtc != DateTime.MinValue
                         ? " after " + DurationForLog(DateTime.UtcNow - _sleptAtUtc) + " asleep." : "."));
                     _sleptAtUtc = DateTime.MinValue;
@@ -20336,6 +20407,7 @@ HookSystemEvents();
         private void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
         {
             _systemSessionEnding = true;
+            UiStallWatch.NoteSessionEnding();   // round 71: holds from here on are the session's end, not Tempo's
             try
             {
                 Utils.Logger.Info("[Shutdown] Windows is ending the session (" + e.Reason + ") — flushing state.");
@@ -22323,9 +22395,33 @@ HookSystemEvents();
             RefreshHdrPalette(displayChanged: false);
         }
 
+        /// <summary>The window's size the wallpaper on it was last fitted to.</summary>
+        private Size _wallpaperFor;
+
+        /// <summary>
+        /// One picture is fitted over the whole window, so at another size every part of the window shows another piece of it —
+        /// also the parts that keep their own size: the sidebar is as wide as before, its rows are windows of their own that
+        /// nothing had touched, and each kept its old piece (round 70, r67check animstress: tinted boxes down the sidebar after
+        /// a resize, until the pointer went over them).
+        /// </summary>
+        private void WallpaperFollowsWindow()
+        {
+            if (WindowState == FormWindowState.Minimized || ClientSize == _wallpaperFor) { return; }
+            // Round 71: the size is kept with no picture too. Kept only with one, a picture turned off, the window resized, the
+            // picture turned on (cut for the new size) and the window back at the old size matched the old record, and the rows
+            // that had not moved kept the piece cut for the other size.
+            _wallpaperFor = ClientSize;
+            if (_fullBgImage == null) { return; }
+            _header?.Invalidate(true);
+            _sidebar?.Invalidate(true);
+            if (_footerGif != null && _footerGif.Visible) { _footerGif.Invalidate(true); }
+            (_tabs?.SelectedTab as BackdropTabPage)?.Invalidate(true);
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            WallpaperFollowsWindow();
             UpdateCoverAuditTimer();
             // The safety note stays in the middle; its frost is taken afresh once the new size has settled.
             if (_safetyNote != null && WindowState != FormWindowState.Minimized) { SafetyNoteWindowChanged(); }
@@ -22672,6 +22768,9 @@ HookSystemEvents();
             // Windows. On 2026-11-09 Windows closed Tempo this way while updating the app that had launched it, ended the
             // process 220 ms later, and the log stopped at the window position with no word of why. Logged first, while
             // there is still time: the next start reads this line back (Utils/LastRunCheck.cs).
+            // Round 71: a hold while Windows ends the session is nobody's to sit through (the close's own work, from Windows' sent
+            // message): set aside like a sleep's, not "the window was held 320 ms — a timer tick".
+            if (IsSystemEndingSession(e.CloseReason)) { UiStallWatch.NoteSessionEnding(); }
             try
             {
                 string askedBy = _closeAskedBy;

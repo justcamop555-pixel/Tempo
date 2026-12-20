@@ -56,6 +56,22 @@ namespace AutoClicker.UI
             ModernPaint.PaintTransparentBackdrop(this, e.Graphics);
         }
 
+        /// <summary>
+        /// Moved with no wallpaper behind it, the bar looks the same wherever it is: not painted again for the move (round 69,
+        /// see ModernPaint.MovedOnly — a scroll of Statistics painted it whole at every step).
+        /// </summary>
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == ModernPaint.WM_MOVE && ModernPaint.MovedOnly(this, ref m, !ModernPaint.OverWallpaper(this), BaseWndProc)) { return; }
+            base.WndProc(ref m);
+        }
+
+        private void BaseWndProc(ref Message m) => base.WndProc(ref m);
+
+        // Made once (round 69): two fonts were made and thrown away on every paint.
+        private static readonly Font EmptyFont = new Font("Segoe UI", 8f, FontStyle.Italic);
+        private static readonly Font LegendFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+
         public void SetValues(long left, long right, long middle)
         {
             left = left < 0 ? 0 : left;
@@ -103,13 +119,10 @@ namespace AutoClicker.UI
                 {
                     // Nothing recorded yet. An empty track reads as "broken" without a
                     // word to say otherwise.
-                    using (var font = new Font("Segoe UI", 8f, FontStyle.Italic))
-                    {
-                        TextRenderer.DrawText(g, Utils.Localization.T("No clicks recorded yet"), font, barRect,
-                            MutedColor,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-                    }
+                    TextRenderer.DrawText(g, Utils.Localization.T("No clicks recorded yet"), EmptyFont, barRect,
+                        MutedColor,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                 }
             }
 
@@ -117,7 +130,7 @@ namespace AutoClicker.UI
             // with lifetime-sized numbers ("Left 10,876,670 (100%)") three entries ran
             // past the right edge and the last one was clipped mid-word.
             int ly = barRect.Bottom + Px(12);   // 34 at 100%
-            using (var font = new Font("Segoe UI", 8.5f, FontStyle.Regular))
+            Font font = LegendFont;
             {
                 var entries = new[]
                 {

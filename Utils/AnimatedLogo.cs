@@ -332,6 +332,29 @@ namespace AutoClicker.Utils
         }
 
         /// <summary>
+        /// Whether the logo at <paramref name="path"/> is one that plays — more than one frame and within the frame
+        /// limit, the rule <see cref="Build"/> applies — read without rendering anything (TaskbarIdentity: a logo that
+        /// plays keeps the button on the window's own icon, a still one gets its picture as the relaunch icon). Whether
+        /// animation is switched on does not matter here: off, the window's icon is the still first frame. Any thread.
+        /// </summary>
+        internal static bool CanAnimate(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) { return false; }
+                using (var ms = new MemoryStream(File.ReadAllBytes(path)))
+                using (var img = Image.FromStream(ms))
+                {
+                    Guid[] dims = img.FrameDimensionsList;
+                    if (dims == null || dims.Length == 0) { return false; }
+                    int count = img.GetFrameCount(new FrameDimension(dims[0]));
+                    return count > 1 && count <= MaxFrames;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
         /// Decodes and renders every frame. Runs off the UI thread.
         /// Returns null (with a reason) when the file is not something to animate.
         /// </summary>

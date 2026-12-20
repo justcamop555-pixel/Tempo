@@ -159,6 +159,38 @@ namespace AutoClicker.Persistence
             return Path.Combine(GetSettingsDirectory(), "settings.json");
         }
 
+        /// <summary>
+        /// The "Write a log file to disk" switch as settings.json has it, read before anything else at start-up, so a
+        /// switch turned off is honoured from the first line (null: no file, or no such entry — the default, on). Only
+        /// reads: never resolves, migrates or creates anything, and never logs (it runs before the log is decided).
+        /// </summary>
+        internal static bool? PeekWriteLogFile()
+        {
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                           "AutoClicker", "settings.json");
+                if (!File.Exists(path)) { return null; }
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = System.Text.Json.JsonDocument.Parse(fs, new System.Text.Json.JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+                });
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("WriteLogFile", out System.Text.Json.JsonElement v) &&
+                    (v.ValueKind == System.Text.Json.JsonValueKind.True || v.ValueKind == System.Text.Json.JsonValueKind.False))
+                {
+                    return v.GetBoolean();
+                }
+            }
+            catch
+            {
+                // Unreadable now: the full load decides a moment later, as it always did.
+            }
+            return null;
+        }
+
         /// <summary>Deserialises settings, or null when the text is not usable.</summary>
         private static AppSettings TryParse(string json)
         {

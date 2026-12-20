@@ -377,9 +377,24 @@ namespace AutoClicker.UI
         /// <summary>The UI half: every running animation at its point in time, then the continuous ones.</summary>
         private static void Tick()
         {
+            // Round 68: the next frame is let go only once this one is over. Let go as this one began, it was posted while
+            // this one still ran — and WinForms runs every callback queued for its window in one go, those added meanwhile
+            // too: a frame that cost more than a refresh (an autoscroll step over a page full of cards) was followed by the
+            // next at once, and the next, and Tempo never got back to its messages — no click, key or paint, nor its own
+            // health check — until it stopped ("held 1298 ms — autoscrolling the settings page", the user's log 2026-12-12).
+            // Now the clock posts the next tick at the first refresh after this one ends: the messages waiting go first.
+            if (ReleaseAtStartForTest) { Interlocked.Exchange(ref _tickQueued, 0); }
+            try { TickCore(); }
+            finally { Interlocked.Exchange(ref _tickQueued, 0); }
+        }
+
+        /// <summary>For the harnesses' before/after: true lets the next frame go as a frame begins, as before round 68.</summary>
+        internal static bool ReleaseAtStartForTest;
+
+        private static void TickCore()
+        {
             // Round 62: a hold in here is the animations' (UiStallWatch names it so).
             using var doing = UiStallWatch.Doing("animation frames");
-            Interlocked.Exchange(ref _tickQueued, 0);
             Frames++;
             long now = _clock.ElapsedTicks;
             if (_animations.Count > 0)
